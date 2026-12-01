@@ -136,7 +136,7 @@ in
             f"{JSON} -H 'cookie: {cookie}' -d '{body}'"
         )
 
-    with subtest("signing in sets a cookie that writes until signing out"):
+    with subtest("signing in sets a cookie that writes and reads the dashboard until signing out"):
         machine.fail(f"""curl -sf -X POST {API}/auth/login {JSON} -d '{{"password": "wrong"}}'""")
         head = machine.succeed(
             f"""curl -sf -D - -o /dev/null -X POST {API}/auth/login {JSON} """
@@ -147,6 +147,9 @@ in
         cookie = set_cookie.split(":", 1)[1].split(";", 1)[0].strip()
         assert note_with(cookie) == "200"
         assert "from a browser" in machine.succeed("mnem recall browser")
+        html = machine.succeed(f"curl -sf {API}/dashboard/banks/default/log -H 'cookie: {cookie}'")
+        assert "from a browser" in html, html
+        machine.fail(f"curl -sf {API}/dashboard/banks/default/log")
         machine.succeed(f"curl -sf -X POST {API}/auth/logout -H 'cookie: {cookie}'")
         assert note_with(cookie) == "401"
 
