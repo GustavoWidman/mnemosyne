@@ -4,7 +4,11 @@
 mod block;
 mod entry;
 mod memory;
+mod page;
+mod tree;
 
 pub use block::{Block, BlockError, Span};
 pub use entry::{Entry, EntryError, Knobs};
 pub use memory::{Date, DateError, Memory, MemoryId};
+pub use page::paginate;
+pub use tree::{cover, pending, pending_count};
