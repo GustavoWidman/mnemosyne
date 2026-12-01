@@ -37,6 +37,23 @@ pub fn next_nap<S: Snapshot>(snapshot: &S) -> Result<Option<Block>, S::Error> {
     Ok(pending(len, levels(snapshot, len)?).next())
 }
 
+/// Every block [`admit`] accepts now, smallest first: at each size, the first block with no
+/// summary, when all its memories exist and its halves have summaries.
+///
+/// Its first block is [`next_nap`]'s. Agents working in parallel take different ones.
+pub fn ready<S: Snapshot>(snapshot: &S) -> Result<Vec<Block>, S::Error> {
+    let len = snapshot.memory_count()?;
+    let level_len = levels(snapshot, len)?;
+    Ok(sizes(len)
+        .filter_map(|size| {
+            let index = level_len(size);
+            let block = Block::new(index * size, size).expect("an aligned block");
+            let halves = size == 2 || level_len(size / 2) >= 2 * index + 2;
+            (block.end() <= len && halves).then_some(block)
+        })
+        .collect())
+}
+
 /// How many blocks have no summary yet.
 pub(super) fn waiting<S: Snapshot>(snapshot: &S) -> Result<u64, S::Error> {
     let len = snapshot.memory_count()?;

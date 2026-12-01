@@ -1,5 +1,6 @@
 use mnemosyne::core::{
-    Block, BlockError, Date, DateError, Entry, EntryError, InMemory, Knobs, MemoryId, Refusal, Span,
+    Block, BlockError, Date, DateError, Entry, EntryError, InMemory, Knobs, MemoryId, Refusal,
+    Span, ready,
 };
 
 fn block(id: &str) -> Block {
@@ -175,4 +176,29 @@ fn summaries_are_saved_in_order_and_after_their_halves() {
             block: block("0-1")
         })
     );
+}
+
+#[test]
+fn ready_lists_every_block_that_can_be_saved_now() {
+    let ids = |memory: &InMemory| -> Vec<String> {
+        ready(memory)
+            .unwrap()
+            .iter()
+            .map(|b| b.to_string())
+            .collect()
+    };
+    let mut memory = memory(8);
+    assert_eq!(ids(&memory), ["0-1"]);
+    for b in ["0-1", "2-3", "4-5"] {
+        memory.save(block(b), summary("s")).unwrap();
+    }
+    assert_eq!(ids(&memory), ["6-7", "0-3"]);
+    for b in ids(&memory) {
+        memory.save(block(&b), summary("s")).unwrap();
+    }
+    assert_eq!(ids(&memory), ["4-7"]);
+    memory.save(block("4-7"), summary("s")).unwrap();
+    assert_eq!(ids(&memory), ["0-7"]);
+    memory.save(block("0-7"), summary("s")).unwrap();
+    assert!(ids(&memory).is_empty());
 }

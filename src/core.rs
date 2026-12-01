@@ -22,6 +22,6 @@ pub use page::paginate;
 pub use recall::{Pattern, PatternError, Recall};
 pub use refusal::{Error, Refusal};
 pub use render::View;
-pub use snapshot::{InMemory, Snapshot, admit, next_nap};
+pub use snapshot::{InMemory, Snapshot, admit, next_nap, ready};
 pub use tree::{cover, pending, pending_count};
 pub use voice::{Command, Voice};
