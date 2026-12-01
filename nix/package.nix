@@ -10,7 +10,10 @@ let
   args = {
     src = lib.fileset.toSource {
       inherit root;
-      fileset = sources;
+      fileset = lib.fileset.unions [
+        sources
+        ../tests/golden
+      ];
     };
     strictDeps = true;
   };
