@@ -5,6 +5,7 @@
 //! with no IO.
 
 pub mod api;
+pub mod client;
 pub mod core;
 mod lease;
 pub mod optmem;
