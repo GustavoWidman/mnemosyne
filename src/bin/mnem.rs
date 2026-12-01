@@ -32,8 +32,8 @@ enum Command {
     Wake {
         /// The part to read, from 1.
         part: Option<usize>,
-        /// The memory count the document was written at, as the previous part names it.
-        t: Option<u64>,
+        /// The document's mark, as the previous part names it.
+        mark: Option<u64>,
     },
     /// Save one memory: one short line.
     Note {
@@ -110,7 +110,7 @@ fn run(command: Command) -> Result<Option<Answer>, String> {
 
     let answer = match command {
         Command::Init => client.init(),
-        Command::Wake { part, t } => client.wake(part, t),
+        Command::Wake { part, mark } => client.wake(part, mark),
         Command::Note { text } => {
             let today = chrono::Local::now().date_naive().to_string();
             client.note(&text, &today, Uuid::now_v7())

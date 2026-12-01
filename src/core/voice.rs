@@ -5,7 +5,7 @@ use super::Block;
 pub enum Voice {
     /// A shell command, starting with `program`: `mnem wake 2 861`.
     Cli { program: String },
-    /// An MCP tool call: `wake(part=2, t=861)`.
+    /// An MCP tool call: `wake(part=2, mark=861)`.
     Mcp,
 }
 
@@ -13,12 +13,12 @@ pub enum Voice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Init,
-    /// Read the memory from the start, at its current length.
+    /// Read the memory from the start, as it is now.
     Wake,
-    /// Read part `part` of the wake document as of `t` memories.
+    /// Read part `part` of the wake document at `mark`.
     WakePart {
         part: usize,
-        t: u64,
+        mark: u64,
     },
     Note,
     /// Get the prompt for the next block to compress.
@@ -40,7 +40,7 @@ impl Voice {
                 let args = match command {
                     Command::Init => "init".to_owned(),
                     Command::Wake => "wake".to_owned(),
-                    Command::WakePart { part, t } => format!("wake {part} {t}"),
+                    Command::WakePart { part, mark } => format!("wake {part} {mark}"),
                     Command::Note => format!("note \"{LINE}\""),
                     Command::NextNap => "nap".to_owned(),
                     Command::Nap(block) => format!("nap {block} \"{LINE}\""),
@@ -52,7 +52,7 @@ impl Voice {
             Self::Mcp => match command {
                 Command::Init => "init()".to_owned(),
                 Command::Wake => "wake()".to_owned(),
-                Command::WakePart { part, t } => format!("wake(part={part}, t={t})"),
+                Command::WakePart { part, mark } => format!("wake(part={part}, mark={mark})"),
                 Command::Note => format!("note(text=\"{LINE}\")"),
                 Command::NextNap => "nap()".to_owned(),
                 Command::Nap(block) => format!("nap(block=\"{block}\", text=\"{LINE}\")"),

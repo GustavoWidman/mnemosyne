@@ -132,7 +132,7 @@ async fn wake(
     Asker(c): Asker,
 ) -> Answer {
     let part = query.part.unwrap_or(1);
-    blocking(s, bank, move |s, b| s.wake(b, part, query.t, &c.voice))
+    blocking(s, bank, move |s, b| s.wake(b, part, query.mark, &c.voice))
         .await
         .map(text)
 }

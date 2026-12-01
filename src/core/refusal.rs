@@ -3,8 +3,8 @@ use super::{Block, Command, Voice};
 /// A request the memory turns down. Each one renders as a reply that says what to run instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// A wake as of more memories than the log holds.
-    Future { t: u64, len: u64 },
+    /// A wake at a mark the memory has not reached.
+    Future { mark: u64, now: u64 },
     /// A wake part the document does not have.
     NoPart { part: usize, parts: usize },
     /// A zoom into a block that starts past the last memory.
@@ -21,9 +21,9 @@ pub enum Refusal {
 impl Refusal {
     pub fn render(&self, voice: &Voice) -> String {
         match *self {
-            Self::Future { t, len } => format!(
-                "The memory holds {}, so it has no snapshot at {t}. Start over: {}",
-                plural(len, "memory", "memories"),
+            Self::Future { mark, now } => format!(
+                "The memory is at mark {now}, so it has no document at mark {mark}. Start \
+                 over: {}",
                 voice.say(Command::Wake)
             ),
             Self::NoPart { part, parts } => format!(

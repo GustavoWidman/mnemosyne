@@ -68,10 +68,13 @@ if it has to, so wake always answers. it just answers longer.
 agent harnesses cut long command output, each in its own way, so the document
 goes out in parts of at most 500 lines (`part_lines`) and 20000 bytes
 (`part_bytes`). each part but the last ends with the command for the next one,
-and that command carries `t`, the number of memories the document was written
-at. a part as of `t` reads the first `t` memories and only the summaries that
-were saved before memory `t - 1` was, so every part of one document reads the
-same tree, however many notes and summaries land while the agent reads.
+and that command carries the document's mark. every memory and summary a bank
+saves takes the next number of one counter, and a wake with no mark reads the
+bank at the counter's current value. a part at mark `m` reads exactly the
+memories and summaries numbered `m` or less, so every part of one document
+reads the same log and the same tree, however many notes and summaries land
+while the agent reads. the header counts memories, since that's what
+the document covers.
 
 with `wake_lines` at 8 and `part_lines` at 6, so it fits here:
 
@@ -83,10 +86,10 @@ Memory as of 18 memories, part 1 of 2, oldest first.
 #8-11 secrets: agenix by folder, rekey for new hosts; macs need coeus doctor --fix once; tailscale tag:fleet key; oracle-2 runs upstreamer
 #12-13 copyparty probed at files.r3dlust.com from two nodes; mnemosyne keeps every bank in one sqlite file with one writer
 #14 2026-12-01 mnem sends a note again under the same request id, so a retry never doubles it
-#15 2026-12-01 every part of a wake reads the summaries as of t, so a nap mid-read moves nothing
-Part 1 of 2 ends here. Read on: mnem wake 2 18
+#15 2026-12-01 every part of a wake reads at one mark, so a note or nap mid-read moves nothing
+Part 1 of 2 ends here. Read on: mnem wake 2 33
 
-$ mnem wake 2 18
+$ mnem wake 2 33
 Memory as of 18 memories, part 2 of 2, oldest first.
 #16 2026-12-01 coeus pushes one summary per deploy to the phone and the desktop
 #17 2026-12-01 mnemosyned listens on 127.0.0.1:45732 unless told otherwise
@@ -102,8 +105,9 @@ Save it: mnem nap 16-17 "<one line>"
 
 every reply that asks for another command spells it out in full, starting
 with whatever `mnem` was run as. an agent that runs `./target/debug/mnem wake`
-is told to run `./target/debug/mnem wake 2 18`, so it never has to guess the
-path.
+is told to run `./target/debug/mnem wake 2 33`, so it never has to guess the
+path. a mark the bank hasn't reached, say after the database was restored from
+an older backup, is refused with `Start over: mnem wake`.
 
 ## compressions
 
@@ -147,10 +151,11 @@ there is no lock for agents to take, because nothing they do needs one:
   id, three tries in all, and the server answers a known id with the memory it
   already wrote. a note that reached the server before the connection dropped
   is still saved exactly once.
-- **wake parts read a fixed snapshot.** every part names `t`, and the server
-  reads every part as of `t` memories, as described under [wake](#wake).
-  notes and summaries saved in the meantime change the next wake, never the
-  rest of this one.
+- **wake parts read a fixed snapshot.** every part names the document's mark,
+  and the server reads every part at that mark, as described under
+  [wake](#wake). notes and summaries saved in the meantime change the next
+  wake, never the rest of this one. `mnem forget` is the one write that can:
+  a part read after it prints the forgotten blocks as their halves.
 - **compressions go to one agent at a time.** leases split the work, and the
   admission check settles any race the leases miss.
 
@@ -227,8 +232,8 @@ mnem init
 # read the memory, every session, and follow it to the end
 mnem wake
 
-# read part 2 of the document written at 18 memories, as the previous part says
-mnem wake 2 18
+# read part 2 of the document at mark 33, as the previous part says
+mnem wake 2 33
 
 # save one memory, one line
 mnem note "deploys go through coeus; never nixos-rebuild switch on a server by hand"
@@ -348,7 +353,7 @@ bank that doesn't exist), and a 5xx a failure of the database.
 | method | path | body | reply |
 |---|---|---|---|
 | `PUT` | `/v1/banks/{bank}` | | 201 when created, 200 when it was already there |
-| `GET` | `/v1/banks/{bank}/wake?part=&t=` | | one part of the wake document, part 1 by default |
+| `GET` | `/v1/banks/{bank}/wake?part=&mark=` | | one part of the wake document, part 1 by default, at the bank's current mark by default |
 | `POST` | `/v1/banks/{bank}/notes` | `{"text", "date", "request"}` | the memory's id, maybe a compression |
 | `GET` | `/v1/banks/{bank}/nap` | | the next compression nobody holds, if any |
 | `POST` | `/v1/banks/{bank}/naps` | `{"block", "text"}` | saved, and the next compression |
@@ -433,10 +438,6 @@ a few things mnemosyne leaves to you:
   bank and write to any of them, over plain http. keep `mnemosyned` on
   localhost or on a network you trust, like a tailnet, or put a proxy in front
   of it that terminates TLS and checks who's asking.
-- **wake reads the summaries saved before the newest memory.** summaries
-  written after the last note show up in wake once the next note lands. until
-  then, wake prints those blocks as their halves, and can run past
-  `wake_lines` while it does.
 - **leases live in the server's memory.** a restart forgets them. the worst
   that does is two agents writing the same summary, and the server refuses
   the second one.

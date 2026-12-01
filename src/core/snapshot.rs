@@ -3,12 +3,17 @@ use std::convert::Infallible;
 use super::tree::sizes;
 use super::{Block, Date, Entry, Error, Memory, MemoryId, Refusal, pending, pending_count};
 
-/// A consistent read of the memory: the log and the summaries saved so far.
+/// A consistent read of the memory at a mark: the memories and summaries written up to it.
 ///
-/// Memories never change once written, and a block's summary never changes once saved, so
-/// anything rendered as of `t` memories reads the same later.
+/// Every memory and summary written to a memory takes the next mark, so the memories within a
+/// mark are always its first ones. Memories never change once written, and a summary changes
+/// only when `forget` drops it, so anything rendered at a mark reads the same later unless a
+/// summary it read is forgotten.
 pub trait Snapshot {
     type Error;
+
+    /// How many memories and summaries were written up to this read.
+    fn mark(&self) -> Result<u64, Self::Error>;
 
     fn memory_count(&self) -> Result<u64, Self::Error>;
 
@@ -114,6 +119,11 @@ fn level(size: u64) -> usize {
 
 impl Snapshot for InMemory {
     type Error = Infallible;
+
+    fn mark(&self) -> Result<u64, Infallible> {
+        let summaries: usize = self.levels.iter().map(Vec::len).sum();
+        Ok(self.memories.len() as u64 + summaries as u64)
+    }
 
     fn memory_count(&self) -> Result<u64, Infallible> {
         Ok(self.memories.len() as u64)
