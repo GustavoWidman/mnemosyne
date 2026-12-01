@@ -7,15 +7,18 @@ license = "MIT"
 repository = "https://github.com/GustavoWidman/mnemosyne"
 
 [dependencies]
+argon2 = "0.6.0"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 gethostname = "1.1.0"
+getrandom = "0.4.3"
 regex = "1.13.2"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+sha2 = "0.11.3"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "io-util", "time", "sync"] }
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
 ureq = { version = "3.5.2", features = ["json"] }
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
