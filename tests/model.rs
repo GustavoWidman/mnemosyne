@@ -1,6 +1,6 @@
 use mnemosyne::core::{
-    Block, BlockError, Date, DateError, Entry, EntryError, InMemory, Knobs, MemoryId, Refusal,
-    Span, ready,
+    Block, BlockError, Date, DateError, Entry, EntryError, InMemory, Knob, KnobError, Knobs,
+    MemoryId, Refusal, Span, ready,
 };
 
 fn block(id: &str) -> Block {
@@ -201,4 +201,47 @@ fn ready_lists_every_block_that_can_be_saved_now() {
     assert_eq!(ids(&memory), ["0-7"]);
     memory.save(block("0-7"), summary("s")).unwrap();
     assert!(ids(&memory).is_empty());
+}
+
+#[test]
+fn a_setting_names_a_knob_and_a_whole_number() {
+    let mut knobs = Knobs::default();
+    knobs.apply("wake_lines=120").unwrap();
+    knobs.apply(" PART_LINES = 40 ").unwrap();
+    assert_eq!((knobs.wake_lines, knobs.part_lines), (120, 40));
+    knobs.apply("wake_lines=").unwrap();
+    assert_eq!(knobs.wake_lines, 96, "an empty value restores the default");
+
+    let before = knobs;
+    for (setting, error) in [
+        ("wake_lines", KnobError::Shape("wake_lines".to_owned())),
+        ("lines=3", KnobError::Unknown("lines".to_owned())),
+        ("part_bytes=0", value(Knob::PartBytes, "0")),
+        ("part_bytes=-5", value(Knob::PartBytes, "-5")),
+        ("part_bytes=1.5", value(Knob::PartBytes, "1.5")),
+        ("entry_bytes=281", value(Knob::EntryBytes, "281")),
+    ] {
+        assert_eq!(knobs.apply(setting), Err(error), "{setting}");
+    }
+    assert_eq!(knobs, before, "a refused setting changes nothing");
+    knobs.apply("entry_bytes=280").unwrap();
+}
+
+fn value(knob: Knob, value: &str) -> KnobError {
+    KnobError::Value {
+        knob,
+        value: value.to_owned(),
+    }
+}
+
+#[test]
+fn the_knob_listing_marks_what_differs_from_the_default() {
+    let mut knobs = Knobs::default();
+    knobs.apply("part_lines=3").unwrap();
+    let shown = knobs.show();
+    let lines: Vec<&str> = shown.lines().collect();
+    assert_eq!(lines.len(), 4);
+    assert!(lines[0].starts_with("wake_lines") && lines[0].contains(" 96 "));
+    assert!(!lines[0].contains("default"));
+    assert!(lines[3].starts_with("part_lines") && lines[3].ends_with("(default 500)"));
 }
