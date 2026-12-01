@@ -7,7 +7,7 @@
 //! | Method | Path                    | Body       | Reply                                 |
 //! |--------|-------------------------|------------|---------------------------------------|
 //! | PUT    | `/v1/banks/{bank}`      |            | 201 created, 200 already there        |
-//! | GET    | `…/wake?part=&t=`       |            | a part of the wake document           |
+//! | GET    | `…/wake?part=&mark=`    |            | a part of the wake document           |
 //! | POST   | `…/notes`               | [`Note`]   | the memory's id, maybe a compression  |
 //! | GET    | `…/nap`                 |            | the next compression, if one is free  |
 //! | POST   | `…/naps`                | [`Nap`]    | saved, and the next compression       |
@@ -67,7 +67,7 @@ pub struct Config {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct WakeQuery {
     pub part: Option<usize>,
-    pub t: Option<u64>,
+    pub mark: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

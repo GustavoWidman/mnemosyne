@@ -83,13 +83,18 @@ impl Service {
         ))
     }
 
-    pub fn wake(&self, bank: &BankName, part: usize, t: Option<u64>, voice: &Voice) -> Reply {
+    /// Part `part` of the wake document at `mark`, or as the memory is now.
+    pub fn wake(&self, bank: &BankName, part: usize, mark: Option<u64>, voice: &Voice) -> Reply {
         let mut state = self.lock();
         let State { store, leases } = &mut *state;
         let (bank, knobs) = (bank.as_str(), knobs(store, bank.as_str(), voice)?);
         let now = store.read(bank);
-        let len = now.memory_count()?;
-        let then = store.read_as_of(bank, t.unwrap_or(len).min(len))?;
+        let then = match mark {
+            Some(mark) => store
+                .read_at(bank, mark)
+                .map_err(|error| refused(error, voice))?,
+            None => store.read(bank),
+        };
         let prompt = || {
             let block = leases.take(bank, &ready(&now)?, Instant::now());
             block
@@ -97,7 +102,7 @@ impl Service {
                 .transpose()
         };
         view(&then, &knobs, voice)
-            .wake(part, t, prompt)
+            .wake(part, prompt)
             .map_err(|error| refused(error, voice))
     }
 

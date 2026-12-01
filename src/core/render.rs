@@ -16,7 +16,8 @@ pub struct View<'a, S> {
 }
 
 impl<S: Snapshot> View<'_, S> {
-    /// Part `part` (from 1) of the wake document as of `t` memories, or of every memory now.
+    /// Part `part` (from 1) of the wake document at the snapshot's mark. Each part but the last
+    /// names that mark, so a reader gets every part from the same snapshot.
     ///
     /// A block with no summary yet prints as its two halves, recursively, so wake always
     /// answers. After the last part comes the compression prompt `next` returns, if any. It is
@@ -25,15 +26,10 @@ impl<S: Snapshot> View<'_, S> {
     pub fn wake(
         &self,
         part: usize,
-        t: Option<u64>,
         next: impl FnOnce() -> Result<Option<String>, S::Error>,
     ) -> Result<String, Error<S::Error>> {
         let len = self.snapshot.memory_count().map_err(Error::Store)?;
-        let t = t.unwrap_or(len);
-        if t > len {
-            return Err(Refusal::Future { t, len }.into());
-        }
-        if t == 0 {
+        if len == 0 {
             if part != 1 {
                 return Err(Refusal::NoPart { part, parts: 1 }.into());
             }
@@ -43,7 +39,7 @@ impl<S: Snapshot> View<'_, S> {
             ));
         }
         let mut lines = Vec::new();
-        for span in cover(t, self.knobs.wake_lines) {
+        for span in cover(len, self.knobs.wake_lines) {
             self.expand(span, &mut lines).map_err(Error::Store)?;
         }
         let parts = paginate(&lines, self.knobs.part_bytes, self.knobs.part_lines);
@@ -55,7 +51,7 @@ impl<S: Snapshot> View<'_, S> {
 
         let mut out = String::new();
         if count > 1 {
-            let memories = plural(t, "memory", "memories");
+            let memories = plural(len, "memory", "memories");
             writeln!(
                 out,
                 "Memory as of {memories}, part {part} of {count}, oldest first."
@@ -66,7 +62,11 @@ impl<S: Snapshot> View<'_, S> {
             writeln!(out, "{line}").unwrap();
         }
         if part < count {
-            let next_part = Command::WakePart { part: part + 1, t };
+            let mark = self.snapshot.mark().map_err(Error::Store)?;
+            let next_part = Command::WakePart {
+                part: part + 1,
+                mark,
+            };
             write!(
                 out,
                 "Part {part} of {count} ends here. Read on: {}",

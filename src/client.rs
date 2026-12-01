@@ -56,13 +56,13 @@ impl Client {
         answer(self.who(request).send_empty())
     }
 
-    pub fn wake(&self, part: Option<usize>, t: Option<u64>) -> Result<Answer, Unreachable> {
+    pub fn wake(&self, part: Option<usize>, mark: Option<u64>) -> Result<Answer, Unreachable> {
         let mut query = Vec::new();
         if let Some(part) = part {
             query.push(("part", part.to_string()));
         }
-        if let Some(t) = t {
-            query.push(("t", t.to_string()));
+        if let Some(mark) = mark {
+            query.push(("mark", mark.to_string()));
         }
         self.get("wake", &query)
     }

@@ -2,8 +2,8 @@
 //! transaction.
 //!
 //! A bank is one memory: its knobs, its log of memories and its summaries. `seq` numbers the
-//! bank's memories and summaries together in the order they were written, so a read can leave
-//! out whatever was saved after a given memory.
+//! bank's memories and summaries together in the order they were written, and the bank's own
+//! `seq` is its mark: a read at a mark sees exactly the rows whose `seq` is at most that mark.
 
 use std::path::Path;
 
@@ -136,33 +136,31 @@ impl Store {
         set_knobs(&self.db, bank, knobs)
     }
 
+    /// Reads the bank as it is now.
     pub fn read<'a>(&'a self, bank: &'a str) -> Reader<'a> {
         Reader {
             db: &self.db,
             bank,
-            before: None,
+            mark: None,
         }
     }
 
-    /// Reads the bank as of `t` memories: the first `t` memories, and only the summaries saved
-    /// before memory `t - 1` was. Every part of one wake document reads the same summaries,
-    /// however many are saved meanwhile.
-    pub fn read_as_of<'a>(&'a self, bank: &'a str, t: u64) -> rusqlite::Result<Reader<'a>> {
-        let before = match t.checked_sub(1) {
-            Some(last) => self
-                .db
-                .query_row(
-                    "SELECT seq FROM memories WHERE bank = ?1 AND id = ?2",
-                    params![bank, last as i64],
-                    |row| row.get(0),
-                )
-                .optional()?,
-            None => None,
-        };
+    /// Reads the bank at `mark`: the memories and summaries written up to it. Every part of one
+    /// wake document reads the same rows, however many are written meanwhile. A mark the bank
+    /// has not reached is refused.
+    pub fn read_at<'a>(
+        &'a self,
+        bank: &'a str,
+        mark: u64,
+    ) -> Result<Reader<'a>, Error<rusqlite::Error>> {
+        let now = self.read(bank).mark().map_err(Error::Store)?;
+        if mark > now {
+            return Err(Refusal::Future { mark, now }.into());
+        }
         Ok(Reader {
             db: &self.db,
             bank,
-            before,
+            mark: Some(mark as i64),
         })
     }
 
@@ -326,7 +324,7 @@ fn append(
     let id = Reader {
         db,
         bank,
-        before: None,
+        mark: None,
     }
     .memory_count()?;
     let seq = next_seq(db, bank)?;
@@ -357,7 +355,7 @@ fn summarize(
     let reader = Reader {
         db,
         bank,
-        before: None,
+        mark: None,
     };
     admit(&reader, block)?;
     let seq = next_seq(db, bank).map_err(Error::Store)?;
@@ -378,11 +376,12 @@ fn summarize(
     Ok(())
 }
 
-/// A read of one bank. With `before`, it sees only the summaries whose `seq` is below it.
+/// A read of one bank. With a `mark`, it sees only the memories and summaries whose `seq` is at
+/// most the mark; without one, everything.
 pub struct Reader<'a> {
     db: &'a Connection,
     bank: &'a str,
-    before: Option<i64>,
+    mark: Option<i64>,
 }
 
 impl Reader<'_> {
@@ -406,19 +405,39 @@ impl Reader<'_> {
     }
 
     fn seq_limit(&self) -> i64 {
-        self.before.unwrap_or(i64::MAX)
+        self.mark.unwrap_or(i64::MAX)
     }
 }
 
 impl Snapshot for Reader<'_> {
     type Error = rusqlite::Error;
 
+    fn mark(&self) -> rusqlite::Result<u64> {
+        match self.mark {
+            Some(mark) => Ok(mark as u64),
+            None => self.db.query_row(
+                "SELECT seq FROM banks WHERE name = ?1",
+                [self.bank],
+                |row| Ok(row.get::<_, i64>(0)? as u64),
+            ),
+        }
+    }
+
+    /// The memories within a mark are always the first ones, so counting them gives the next id.
     fn memory_count(&self) -> rusqlite::Result<u64> {
-        self.db.query_row(
-            "SELECT coalesce(max(id) + 1, 0) FROM memories WHERE bank = ?1",
-            [self.bank],
-            |row| Ok(row.get::<_, i64>(0)? as u64),
-        )
+        let count: i64 = match self.mark {
+            None => self.db.query_row(
+                "SELECT coalesce(max(id) + 1, 0) FROM memories WHERE bank = ?1",
+                [self.bank],
+                |row| row.get(0),
+            )?,
+            Some(mark) => self.db.query_row(
+                "SELECT count(*) FROM memories WHERE bank = ?1 AND seq <= ?2",
+                params![self.bank, mark],
+                |row| row.get(0),
+            )?,
+        };
+        Ok(count as u64)
     }
 
     fn memory(&self, id: MemoryId) -> rusqlite::Result<Memory> {
@@ -439,7 +458,7 @@ impl Snapshot for Reader<'_> {
         self.db
             .query_row(
                 "SELECT text FROM summaries
-                 WHERE bank = ?1 AND size = ?2 AND idx = ?3 AND seq < ?4",
+                 WHERE bank = ?1 AND size = ?2 AND idx = ?3 AND seq <= ?4",
                 params![
                     self.bank,
                     block.size() as i64,
@@ -453,7 +472,7 @@ impl Snapshot for Reader<'_> {
 
     fn level_len(&self, size: u64) -> rusqlite::Result<u64> {
         self.db.query_row(
-            "SELECT count(*) FROM summaries WHERE bank = ?1 AND size = ?2 AND seq < ?3",
+            "SELECT count(*) FROM summaries WHERE bank = ?1 AND size = ?2 AND seq <= ?3",
             params![self.bank, size as i64, self.seq_limit()],
             |row| Ok(row.get::<_, i64>(0)? as u64),
         )

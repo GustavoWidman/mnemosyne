@@ -27,8 +27,9 @@ fn compress_all(client: &Client) {
     }
 }
 
-fn wake(client: &Client, part: usize, t: u64) -> String {
-    let text = ok(client.wake(Some(part), Some(t)).unwrap());
+/// One part of a wake, up to `End of memory.`: at `mark`, or as the memory is now.
+fn wake(client: &Client, part: usize, mark: Option<u64>) -> String {
+    let text = ok(client.wake(Some(part), mark).unwrap());
     const END: &str = "End of memory.";
     match text.find(END) {
         Some(end) => text[..end + END.len()].to_owned(),
@@ -36,18 +37,27 @@ fn wake(client: &Client, part: usize, t: u64) -> String {
     }
 }
 
-fn read_all(client: &Client, t: u64) -> Vec<String> {
-    let mut parts = Vec::new();
-    for part in 1.. {
-        let text = wake(client, part, t);
-        let last = text.ends_with("End of memory.");
-        parts.push(text);
-        if last {
-            return parts;
-        }
-        assert!(part < 100, "the document never ends");
+/// The mark the command at the end of a part names.
+fn mark(part: &str) -> u64 {
+    let command = part.lines().last().unwrap();
+    assert!(command.contains("Read on: mnem wake "), "{part}");
+    command.rsplit(' ').next().unwrap().parse().unwrap()
+}
+
+/// A whole wake document, read the way an agent reads it: part 1 as the memory is now, then
+/// every part at the mark part 1 names.
+fn read_all(client: &Client) -> Vec<String> {
+    let mut parts = vec![wake(client, 1, None)];
+    while !parts.last().unwrap().ends_with("End of memory.") {
+        let at = mark(&parts[0]);
+        parts.push(wake(client, parts.len() + 1, Some(at)));
+        assert!(parts.len() < 100, "the document never ends");
     }
-    unreachable!()
+    parts
+}
+
+fn memory_lines(text: &str) -> Vec<&str> {
+    text.lines().filter(|line| line.starts_with('#')).collect()
 }
 
 #[test]
@@ -113,7 +123,7 @@ fn a_compression_goes_to_one_agent_until_its_lease_runs_out() {
 }
 
 #[test]
-fn every_part_of_a_document_reads_the_summaries_its_first_part_read() {
+fn every_part_of_a_document_reads_what_its_first_part_read() {
     let server = Server::start(Duration::ZERO);
     let client = server.client("bank", "reader");
     ok(client.init().unwrap());
@@ -127,24 +137,69 @@ fn every_part_of_a_document_reads_the_summaries_its_first_part_read() {
         note(&client, &format!("memory {n}"));
     }
 
-    let before = read_all(&client, 32);
+    let before = read_all(&client);
     assert!(before.len() > 2, "{} parts", before.len());
+    let at = mark(&before[0]);
+    assert_eq!(at, 32 + 15, "the mark counts 32 memories and 15 summaries");
     let summaries = before.concat().matches("summary of").count();
     assert!(summaries > 0, "the document folds the first 16 memories");
 
-    let mut during = vec![wake(&client, 1, 32)];
+    let mut during = vec![wake(&client, 1, None)];
     compress_all(&client);
+    for n in 32..40 {
+        note(&client, &format!("memory {n}"));
+    }
     for part in 2..=before.len() {
-        during.push(wake(&client, part, 32));
+        during.push(wake(&client, part, Some(at)));
     }
     assert_eq!(during, before);
 
-    note(&client, "memory 32");
-    let after = read_all(&client, 33).concat();
+    let after = read_all(&client).concat();
     assert!(
         after.matches("summary of").count() > summaries,
-        "a document as of a newer memory reads the newer summaries"
+        "the next document reads the newer summaries"
     );
+}
+
+#[test]
+fn wake_reads_a_summary_saved_after_the_newest_memory() {
+    let server = Server::start(Duration::ZERO);
+    let client = server.client("bank", "reader");
+    ok(client.init().unwrap());
+    ok(client.config(&["wake_lines=2".to_owned()]).unwrap());
+    for n in 0..4 {
+        note(&client, &format!("memory {n}"));
+    }
+    for block in ["0-1", "2-3", "0-3"] {
+        ok(client.nap(block, &format!("summary of {block}")).unwrap());
+    }
+
+    let text = wake(&client, 1, None);
+    let halves = ["#0-1 summary of 0-1", "#2-3 summary of 2-3"];
+    assert_eq!(memory_lines(&text), halves, "{text}");
+
+    ok(client.config(&["wake_lines=1".to_owned()]).unwrap());
+    let text = wake(&client, 1, None);
+    assert_eq!(memory_lines(&text), ["#0-3 summary of 0-3"], "{text}");
+}
+
+#[test]
+fn a_wake_at_a_mark_the_memory_has_not_reached_says_to_start_over() {
+    let server = Server::start(Duration::ZERO);
+    let client = server.client("bank", "reader");
+    ok(client.init().unwrap());
+    for n in 0..3 {
+        note(&client, &format!("memory {n}"));
+    }
+
+    let refused = client.wake(Some(2), Some(4)).unwrap();
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert_eq!(
+        refused.body,
+        "The memory is at mark 3, so it has no document at mark 4. Start over: mnem wake"
+    );
+    let at_now = ok(client.wake(Some(1), Some(3)).unwrap());
+    assert_eq!(memory_lines(&at_now).len(), 3);
 }
 
 #[test]
