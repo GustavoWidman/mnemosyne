@@ -13,6 +13,7 @@ let
       fileset = lib.fileset.unions [
         sources
         ../tests/golden
+        ../tests/optmem
       ];
     };
     strictDeps = true;
@@ -88,6 +89,7 @@ craneLib.buildPackage (
       description = "One memory for every agent on every machine";
       homepage = "https://github.com/GustavoWidman/mnemosyne";
       license = lib.licenses.mit;
+      mainProgram = "mnem";
     };
   }
 )
