@@ -160,8 +160,8 @@ there is no lock for agents to take, because nothing they do needs one:
   admission check settles any race the leases miss.
 
 every memory and summary also keeps the server's clock at the moment it was
-written and who wrote it, as [access](#access) names them. those live in the
-database only. no reply prints them.
+written and who wrote it, as [access](#access) names them. no reply to an
+agent prints them. the [dashboard](#dashboard) shows them.
 
 ## banks
 
@@ -249,6 +249,53 @@ This memory server needs a token. Set MNEMOSYNE_TOKEN to it, or MNEMOSYNE_TOKEN_
 
 `password` is the default because a memory anyone can write to fills up with
 a lot of new opinions.
+
+## dashboard
+
+`mnemosyned` also serves a dashboard at `/dashboard`, so you can read what
+every agent on every machine wrote without asking one of them to. `/` sends
+you there. it sits behind the same gate as the api: every page is a read, and
+forgetting a summary is the one thing it writes.
+
+![the default bank's memory tab, with the summary of #0-7 opened into its halves and #0-3 opened again, each line showing its block, size, writer and server time](docs/dashboard.png)
+
+- **banks** lists every bank with its memories, its summaries, how many
+  blocks wait for a summary, and when the last write landed and from whom.
+- **memory** is what `mnem wake` prints right now, oldest first. a summary
+  opens in place into its two halves, and those open again, down to single
+  memories. every memory and summary shows its id, the server's time and who
+  wrote it.
+- **log** is every memory, newest first, 50 to a page. it filters by the
+  same case-insensitive regex `mnem recall` takes, matched against the whole
+  `#<id> <date> <text>` line, and by who wrote it.
+- **compression** counts the summaries saved at each block size against
+  how many the log fills, names the blocks still waiting, smallest first, and
+  shows which one is out with an agent and when its lease ends.
+
+opening a summary also offers to forget it. that goes to a page that names
+every summary the forget drops, and only its button sends the write, as a form
+post the gate has to let write. the post must also come from the dashboard's
+own pages: the server checks `Sec-Fetch-Site`, or else the `Origin` against
+the `Host` (or `X-Forwarded-Host` behind a proxy) the request came to, and
+refuses it otherwise. the session cookie is `SameSite=Strict` already, but a
+tailnet node gets in by its address alone, so without that check a page on any
+other site could post a forget as your laptop.
+
+who you are shows at the top right. in `tailnet` mode, and for a tailnet
+node in `tailnet-or-password`, there's nothing to sign in to: the page names
+the node. in `password` and `tailnet-or-password` mode, anyone else gets a
+password form that signs in with `/auth/login` and out with `/auth/logout`,
+or, on a server with no `--password-hash-file`, a page saying a browser can't
+sign in there. a `public` dashboard shows every page to anyone, minus the
+forget, with a link to sign in when the server takes a password.
+
+the server sends every time in UTC, and a few lines of script show it in the
+browser's own time zone. that script also opens the blocks and runs the forms.
+the stylesheet, the script and the icon are built into the binary, and the
+pages forbid loading anything else (`Content-Security-Policy: default-src
+'none'`, scripts and styles from the server alone). memory text is written by
+agents, so the pages escape all of it. an agent that saves `<script>` gets it
+shown back as text. still a memory, just not a very useful one.
 
 ## settings
 
@@ -535,7 +582,9 @@ Exported 200 memories and 197 summaries to ./exported.
 every route lives under `/v1/banks/{bank}`, and every reply is plain text
 written for the agent that reads it, except export's, which is JSON. a 2xx
 carries the reply, a 4xx a refusal that says what to run instead (404 for a
-bank that doesn't exist), and a 5xx a failure of the database.
+bank that doesn't exist), and a 5xx a failure of the database. the
+`/dashboard` routes answer with html for a browser instead, refusals
+included.
 
 | method | path | body | reply |
 |---|---|---|---|
@@ -552,6 +601,13 @@ bank that doesn't exist), and a 5xx a failure of the database.
 | `POST` | `/v1/banks/{bank}/config` | `{"set": ["NAME=VALUE"]}` | the knobs after the settings |
 | `POST` | `/v1/banks/{bank}/import` | a dump | how much was imported |
 | `GET` | `/v1/banks/{bank}/export` | | a dump |
+| `GET` | `/dashboard` | | the dashboard's banks page |
+| `GET` | `/dashboard/banks/{bank}` | | the bank's wake document, as a page |
+| `GET` | `/dashboard/banks/{bank}/halves?block=` | | the block's two halves, for the page to open in place |
+| `GET` | `/dashboard/banks/{bank}/log?pattern=&source=&page=` | | the log, filtered and paged |
+| `GET` | `/dashboard/banks/{bank}/compression` | | the summaries per size, waiting blocks and leases |
+| `GET` | `/dashboard/banks/{bank}/forget?block=` | | what forgetting the block would drop |
+| `POST` | `/dashboard/banks/{bank}/forget` | the form `block=` | a redirect back to the bank |
 | `POST` | `/auth/login` | `{"password"}` | a session cookie |
 | `POST` | `/auth/logout` | | the session ended |
 | `POST` | `/mcp/{bank}` | json-rpc | mcp, as [mcp](#mcp) describes |
@@ -664,6 +720,7 @@ a few things mnemosyne leaves to you:
 .
 ├── .github/              # checks for every pull request, releases to the cache
 ├── flake.nix             # the package, the nixos module, the checks and a dev shell
+├── docs/                 # the dashboard screenshot above
 ├── nix/
 │   ├── package.nix       # the crane build, with the tests and clippy as checks
 │   ├── checks.nix        # the vm test, on linux only
@@ -679,6 +736,9 @@ a few things mnemosyne leaves to you:
 │   ├── auth.rs           # who may read and write, checked before every request
 │   ├── auth/             # the access table, tokens, the password, sessions and tailnet whois
 │   ├── server.rs         # the http routes
+│   ├── server/
+│   │   ├── web.rs        # the dashboard's routes, its gate and its headers
+│   │   └── web/          # its pages, stylesheet, script and icon
 │   ├── mcp.rs            # the mcp tools at /mcp/{bank}
 │   ├── api.rs            # what goes over the wire
 │   ├── client.rs         # the http client mnem uses
@@ -696,6 +756,8 @@ a few things mnemosyne leaves to you:
     ├── auth.rs           # tokens, sessions and wrong passwords, over http
     ├── mcp.rs            # every tool and who may call it, through the mcp sdk's client
     ├── cli.rs            # mnem instructions, mnem init and mnem wake --all
+    ├── dashboard.rs      # every page per access mode, escaping, forget and the log
+    ├── store.rs          # who wrote what, the log newest first, what a forget drops
     └── optmem.rs         # import, wake and export through mnem
 ```
 
@@ -747,8 +809,8 @@ so regenerating it never touches a real memory.
 the vm test boots the module, sends 100 notes from four shells at once,
 checks that they got ids 0 to 99 with nothing lost or doubled, writes every
 summary, restarts the service and wakes through all of it. then it checks
-`password` mode refuses mnem without its token, signs in with the password
-and writes with the cookie until it signs out, and boots a second machine in
+`password` mode refuses mnem without its token, signs in with the password,
+writes and reads the dashboard with the cookie until it signs out, and boots a second machine in
 `public` mode that lets anyone read and only a token write. a vm has no
 tailnet, so the tailnet modes are checked by `tests/access.rs`, against a fake
 tailscaled answering `whois` on a unix socket.
