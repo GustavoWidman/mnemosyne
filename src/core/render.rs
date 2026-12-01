@@ -3,7 +3,8 @@ use std::fmt::Write;
 use super::refusal::plural;
 use super::snapshot::waiting;
 use super::{
-    Block, Command, Error, Knobs, MemoryId, Refusal, Snapshot, Span, Voice, cover, paginate,
+    Block, Command, Entry, Error, Knobs, Memory, MemoryId, Refusal, Snapshot, Span, Voice, cover,
+    paginate,
 };
 
 /// The largest block whose compression prompt lists its memories. A larger block lists the
@@ -17,6 +18,36 @@ pub enum Part {
     Number(usize),
     /// Every part, in one reply.
     All,
+}
+
+/// One line of the tree as a reply shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Line {
+    Memory(Memory),
+    Summary(Block, Entry),
+    /// A block with no summary yet. Only opening a block shows one: wake prints such a block as
+    /// its halves.
+    Bare(Block),
+}
+
+impl Line {
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Memory(memory) => Span::Memory(memory.id),
+            Self::Summary(block, _) | Self::Bare(block) => Span::Block(*block),
+        }
+    }
+
+    pub fn render(&self, voice: &Voice) -> String {
+        match self {
+            Self::Memory(memory) => memory.to_string(),
+            Self::Summary(block, text) => format!("#{block} {text}"),
+            Self::Bare(block) => format!(
+                "#{block} has no summary yet. Open it: {}",
+                voice.say(Command::Zoom(*block))
+            ),
+        }
+    }
 }
 
 /// Renders every reply a reader sees, from one snapshot, in one voice.
@@ -52,10 +83,7 @@ impl<S: Snapshot> View<'_, S> {
                 self.voice.say(Command::Note)
             ));
         }
-        let mut lines = Vec::new();
-        for span in cover(len, self.knobs.wake_lines) {
-            self.expand(span, &mut lines).map_err(Error::Store)?;
-        }
+        let lines = self.render(&self.lines().map_err(Error::Store)?);
         let mut out = String::new();
         let part = match part {
             Part::All => {
@@ -113,12 +141,47 @@ impl<S: Snapshot> View<'_, S> {
         Ok(out)
     }
 
+    /// The lines of the wake document at the snapshot's mark, oldest first: the spans [`cover`]
+    /// picks, each block with no summary printed as its halves.
+    pub fn lines(&self) -> Result<Vec<Line>, S::Error> {
+        let len = self.snapshot.memory_count()?;
+        let mut lines = Vec::new();
+        for span in cover(len, self.knobs.wake_lines) {
+            self.expand(span, &mut lines)?;
+        }
+        Ok(lines)
+    }
+
+    /// `block`'s two halves, each a summary, a single memory or a bare block. Halves past the
+    /// last memory are left out.
+    pub fn halves(&self, block: Block) -> Result<Vec<Line>, Error<S::Error>> {
+        let len = self.snapshot.memory_count().map_err(Error::Store)?;
+        if block.lo() >= len {
+            return Err(Refusal::Outside { block, len }.into());
+        }
+        block
+            .halves()
+            .into_iter()
+            .filter(|half| half.lo() < len)
+            .map(|half| {
+                Ok(match half {
+                    Span::Memory(id) => Line::Memory(self.snapshot.memory(id)?),
+                    Span::Block(half) => match self.snapshot.summary(half)? {
+                        Some(text) => Line::Summary(half, text),
+                        None => Line::Bare(half),
+                    },
+                })
+            })
+            .collect::<Result<_, _>>()
+            .map_err(Error::Store)
+    }
+
     /// The prompt that asks the reader to compress `block` into one summary.
     pub fn compression(&self, block: Block) -> Result<String, S::Error> {
         let mut lines = Vec::new();
         if block.size() <= LARGEST_BLOCK_FROM_MEMORIES {
             for id in block.lo()..block.end() {
-                lines.push(self.snapshot.memory(MemoryId(id))?.to_string());
+                lines.push(Line::Memory(self.snapshot.memory(MemoryId(id))?));
             }
         } else {
             for half in block.halves() {
@@ -130,7 +193,7 @@ impl<S: Snapshot> View<'_, S> {
              lessons that still matter, leave out the rest, and add nothing that is not below.\n\n",
             self.knobs.entry_bytes
         );
-        for line in lines {
+        for line in self.render(&lines) {
             writeln!(out, "  {line}").unwrap();
         }
         let others = waiting(self.snapshot)?.saturating_sub(1);
@@ -170,32 +233,18 @@ impl<S: Snapshot> View<'_, S> {
     /// `block` opened into its two halves: each a summary, a single memory, or a line saying it
     /// has no summary yet. Halves past the last memory are left out.
     pub fn zoom(&self, block: Block) -> Result<String, Error<S::Error>> {
-        let len = self.snapshot.memory_count().map_err(Error::Store)?;
-        if block.lo() >= len {
-            return Err(Refusal::Outside { block, len }.into());
-        }
-        let mut lines = Vec::new();
-        for half in block.halves().into_iter().filter(|half| half.lo() < len) {
-            let line = match half {
-                Span::Memory(id) => self.snapshot.memory(id).map_err(Error::Store)?.to_string(),
-                Span::Block(half) => match self.snapshot.summary(half).map_err(Error::Store)? {
-                    Some(text) => format!("#{half} {text}"),
-                    None => format!(
-                        "#{half} has no summary yet. Open it: {}",
-                        self.voice.say(Command::Zoom(half))
-                    ),
-                },
-            };
-            lines.push(line);
-        }
-        Ok(lines.join("\n"))
+        Ok(self.render(&self.halves(block)?).join("\n"))
     }
 
-    fn expand(&self, span: Span, lines: &mut Vec<String>) -> Result<(), S::Error> {
+    fn render(&self, lines: &[Line]) -> Vec<String> {
+        lines.iter().map(|line| line.render(self.voice)).collect()
+    }
+
+    fn expand(&self, span: Span, lines: &mut Vec<Line>) -> Result<(), S::Error> {
         match span {
-            Span::Memory(id) => lines.push(self.snapshot.memory(id)?.to_string()),
+            Span::Memory(id) => lines.push(Line::Memory(self.snapshot.memory(id)?)),
             Span::Block(block) => match self.snapshot.summary(block)? {
-                Some(text) => lines.push(format!("#{block} {text}")),
+                Some(text) => lines.push(Line::Summary(block, text)),
                 None => {
                     for half in block.halves() {
                         self.expand(half, lines)?;

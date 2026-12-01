@@ -56,7 +56,8 @@ pub fn ready<S: Snapshot>(snapshot: &S) -> Result<Vec<Block>, S::Error> {
         .collect())
 }
 
-pub(super) fn waiting<S: Snapshot>(snapshot: &S) -> Result<u64, S::Error> {
+/// How many blocks have no summary yet.
+pub fn waiting<S: Snapshot>(snapshot: &S) -> Result<u64, S::Error> {
     let len = snapshot.memory_count()?;
     Ok(pending_count(len, levels(snapshot, len)?))
 }
