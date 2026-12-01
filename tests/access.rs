@@ -1,0 +1,334 @@
+//! Every access mode against every kind of caller, for a read and a write, through the gate a
+//! request passes: a fake tailscaled answers whois on a unix socket as tailscale 1.104 does.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use argon2::password_hash::PasswordHasher;
+use argon2::{Algorithm, Argon2, Params, Version};
+use axum::http::{HeaderMap, HeaderValue, header};
+use mnemosyne::auth::{self, Access, Gate, Op, Password, Tokens, Whois};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixListener;
+
+const CAPABILITY: &str = "example.com/cap/mnemosyne";
+const PASSWORD: &str = "correct horse";
+
+/// A node its user signed in, as `CapMap` sits in whois.
+fn node(name: &str, login: &str, cap_map: &str) -> String {
+    format!(
+        r#"{{
+  "Node": {{ "ID": 1, "Name": "{name}.tail0000.ts.net.", "Addresses": ["100.64.0.1/32"] }},
+  "UserProfile": {{ "ID": 2, "LoginName": "{login}", "DisplayName": "Someone" }},
+  "CapMap": {cap_map}
+}}"#
+    )
+}
+
+fn granted() -> String {
+    format!(r#"{{ "{CAPABILITY}": [{{}}], "example.com/cap/other": [{{ "x": 1 }}] }}"#)
+}
+
+struct Tailscaled {
+    socket: PathBuf,
+    asked: Arc<AtomicUsize>,
+    _dir: tempfile::TempDir,
+}
+
+/// Answers whois for each address in `answers` with its status and body, and 404 for the rest,
+/// as tailscaled does for an address it knows no peer at.
+async fn tailscaled(answers: HashMap<IpAddr, (u16, String)>) -> Tailscaled {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("tailscaled.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&asked);
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            counted.fetch_add(1, Ordering::SeqCst);
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).await.unwrap();
+                request.push(byte[0]);
+            }
+            let request = String::from_utf8(request).unwrap();
+            assert!(
+                request.contains("\r\nHost: local-tailscaled.sock\r\n"),
+                "{request}"
+            );
+            let addr = request
+                .split_whitespace()
+                .nth(1)
+                .and_then(|path| path.strip_prefix("/localapi/v0/whois?addr="))
+                .unwrap();
+            let ip: IpAddr = addr.parse().unwrap();
+            let (status, body) = answers
+                .get(&ip)
+                .cloned()
+                .unwrap_or((404, format!("no match for IP:port {ip}")));
+            let reply =
+                format!("HTTP/1.0 {status} X\r\nContent-Type: application/json\r\n\r\n{body}");
+            stream.write_all(reply.as_bytes()).await.unwrap();
+        }
+    });
+    Tailscaled {
+        socket,
+        asked,
+        _dir: dir,
+    }
+}
+
+fn cheap_hash(password: &str) -> Password {
+    let params = Params::new(8, 1, 1, None).unwrap();
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let hash = argon2.hash_password(password.as_bytes()).unwrap();
+    Password::parse(&hash.to_string()).unwrap()
+}
+
+fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+    let mut map = HeaderMap::new();
+    for (name, value) in pairs {
+        map.append(
+            header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+            HeaderValue::from_str(value).unwrap(),
+        );
+    }
+    map
+}
+
+struct Caller {
+    name: &'static str,
+    from: &'static str,
+    headers: HeaderMap,
+}
+
+/// What each mode makes of each caller, for a read and a write: who it is let in as, or the
+/// status it is refused with.
+#[rustfmt::skip]
+const TABLE: &[(&str, [(&str, &str); 4])] = &[
+    // caller                       tailnet               tailnet-or-password    password             public
+    ("granted node",                [("laptop", "laptop"), ("laptop", "laptop"), ("401", "401"),      ("anyone", "401")]),
+    ("node without the capability", [("403", "403"),       ("401", "401"),       ("401", "401"),      ("anyone", "401")]),
+    ("tagged node",                 [("lab", "lab"),       ("lab", "lab"),       ("401", "401"),      ("anyone", "401")]),
+    ("ipv6 node",                   [("desk", "desk"),     ("desk", "desk"),     ("401", "401"),      ("anyone", "401")]),
+    ("whois fails",                 [("403", "403"),       ("401", "401"),       ("401", "401"),      ("anyone", "401")]),
+    ("tailnet address of no node",  [("403", "403"),       ("401", "401"),       ("401", "401"),      ("anyone", "401")]),
+    ("proxy claiming the tailnet",  [("403", "403"),       ("401", "401"),       ("401", "401"),      ("anyone", "401")]),
+    ("token",                       [("403", "403"),       ("ci", "ci"),         ("ci", "ci"),        ("ci", "ci")]),
+    ("wrong token",                 [("403", "403"),       ("401", "401"),       ("401", "401"),      ("401", "401")]),
+    ("session",                     [("403", "403"),       ("session", "session"), ("session", "session"), ("session", "session")]),
+    ("forgotten session",           [("403", "403"),       ("401", "401"),       ("401", "401"),      ("anyone", "401")]),
+    ("nothing",                     [("403", "403"),       ("401", "401"),       ("401", "401"),      ("anyone", "401")]),
+    ("granted node with a token",   [("laptop", "laptop"), ("ci", "ci"),         ("ci", "ci"),        ("ci", "ci")]),
+];
+
+const MODES: [Access; 4] = [
+    Access::Tailnet,
+    Access::TailnetOrPassword,
+    Access::Password,
+    Access::Public,
+];
+
+#[tokio::test]
+async fn every_mode_lets_in_or_refuses_every_kind_of_caller() {
+    let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+    let tailscaled = tailscaled(HashMap::from([
+        (
+            ip("100.64.0.1"),
+            (200, node("laptop", "someone@example.com", &granted())),
+        ),
+        (
+            ip("100.64.0.2"),
+            (200, node("phone", "someone@example.com", "null")),
+        ),
+        (
+            ip("100.64.0.3"),
+            (200, node("lab", "tagged-devices", &granted())),
+        ),
+        (
+            ip("fd7a:115c:a1e0::5"),
+            (200, node("desk", "someone@example.com", &granted())),
+        ),
+        (
+            ip("100.64.0.4"),
+            (500, "tailscaled is having a day".to_owned()),
+        ),
+    ]))
+    .await;
+    let (token, line) = auth::mint("ci").unwrap();
+    let bearer = format!("Bearer {token}");
+
+    for (column, access) in MODES.into_iter().enumerate() {
+        let whois = Whois {
+            socket: tailscaled.socket.clone(),
+            capability: Some(CAPABILITY.to_owned()),
+        };
+        let gate = Arc::new(Gate::new(
+            access,
+            Tokens::parse(&line).unwrap(),
+            Some(cheap_hash(PASSWORD)),
+            whois,
+        ));
+        let session = match gate.sign_in(PASSWORD.to_owned()).await {
+            Ok(id) => id,
+            Err(_) => "0".repeat(64),
+        };
+        let cookie = format!("{}={session}", auth::COOKIE);
+        let stale = format!("{}={}", auth::COOKIE, "f".repeat(64));
+        let callers = [
+            ("granted node", "100.64.0.1:41641", headers(&[])),
+            (
+                "node without the capability",
+                "100.64.0.2:41641",
+                headers(&[]),
+            ),
+            ("tagged node", "100.64.0.3:41641", headers(&[])),
+            ("ipv6 node", "[fd7a:115c:a1e0::5]:41641", headers(&[])),
+            ("whois fails", "100.64.0.4:41641", headers(&[])),
+            (
+                "tailnet address of no node",
+                "100.64.0.9:41641",
+                headers(&[]),
+            ),
+            (
+                "proxy claiming the tailnet",
+                "127.0.0.1:50000",
+                headers(&[
+                    ("x-forwarded-for", "100.64.0.1"),
+                    ("tailscale-user-login", "someone@example.com"),
+                    ("tailscale-user-name", "Someone"),
+                ]),
+            ),
+            (
+                "token",
+                "203.0.113.7:50000",
+                headers(&[("authorization", &bearer)]),
+            ),
+            (
+                "wrong token",
+                "203.0.113.7:50000",
+                headers(&[("authorization", "Bearer nope")]),
+            ),
+            (
+                "session",
+                "203.0.113.7:50000",
+                headers(&[("cookie", &cookie)]),
+            ),
+            (
+                "forgotten session",
+                "203.0.113.7:50000",
+                headers(&[("cookie", &stale)]),
+            ),
+            ("nothing", "203.0.113.7:50000", headers(&[])),
+            (
+                "granted node with a token",
+                "100.64.0.1:41641",
+                headers(&[("authorization", &bearer)]),
+            ),
+        ]
+        .map(|(name, from, headers)| Caller {
+            name,
+            from,
+            headers,
+        });
+        assert_eq!(callers.len(), TABLE.len());
+
+        let asked = tailscaled.asked.load(Ordering::SeqCst);
+        for (caller, (name, row)) in callers.iter().zip(TABLE) {
+            assert_eq!(caller.name, *name, "the callers follow the table");
+            let from: SocketAddr = caller.from.parse().unwrap();
+            let (read, write) = row[column];
+            for (op, expected) in [(Op::Read, read), (Op::Write, write)] {
+                let got = match gate.admit(from, &caller.headers, op).await {
+                    Ok(principal) => principal.to_string(),
+                    Err(denied) => denied.status().to_string(),
+                };
+                assert_eq!(got, expected, "{access:?}, {name}, {op:?}");
+            }
+        }
+        let asked = tailscaled.asked.load(Ordering::SeqCst) - asked;
+        let tailnet_callers = 2 * callers.iter().filter(|c| is_tailnet(c.from)).count();
+        match access.rule().tailnet {
+            true => assert_eq!(
+                asked, tailnet_callers,
+                "{access:?} asks about tailnet addresses only"
+            ),
+            false => assert_eq!(asked, 0, "{access:?} never asks tailscale"),
+        }
+    }
+}
+
+fn is_tailnet(from: &str) -> bool {
+    auth::on_tailnet(from.parse::<SocketAddr>().unwrap().ip())
+}
+
+#[tokio::test]
+async fn without_a_capability_every_tailnet_node_is_let_in() {
+    let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+    let tailscaled = tailscaled(HashMap::from([(
+        ip("100.64.0.2"),
+        (200, node("phone", "someone@example.com", "null")),
+    )]))
+    .await;
+    let whois = Whois {
+        socket: tailscaled.socket.clone(),
+        capability: None,
+    };
+    let gate = Gate::new(Access::Tailnet, Tokens::default(), None, whois);
+    let from = "100.64.0.2:41641".parse().unwrap();
+    let principal = gate.admit(from, &HeaderMap::new(), Op::Write).await;
+    assert_eq!(principal.unwrap().to_string(), "phone");
+}
+
+#[tokio::test]
+async fn a_tailscaled_that_is_not_there_puts_everyone_off_the_tailnet() {
+    let whois = Whois {
+        socket: "/nonexistent/tailscaled.sock".into(),
+        capability: None,
+    };
+    let gate = Gate::new(Access::Tailnet, Tokens::default(), None, whois);
+    let from = "100.64.0.1:41641".parse().unwrap();
+    let denied = gate
+        .admit(from, &HeaderMap::new(), Op::Read)
+        .await
+        .unwrap_err();
+    assert_eq!(denied, auth::Denied::OffTailnet);
+}
+
+#[test]
+fn tailnet_addresses_are_tailscales_ranges_alone() {
+    for inside in [
+        "100.64.0.0",
+        "100.127.255.255",
+        "fd7a:115c:a1e0::1",
+        "::ffff:100.100.1.1",
+    ] {
+        assert!(auth::on_tailnet(inside.parse().unwrap()), "{inside}");
+    }
+    for outside in [
+        "100.63.255.255",
+        "100.128.0.0",
+        "127.0.0.1",
+        "fd7a:115c:a1e1::1",
+        "::1",
+    ] {
+        assert!(!auth::on_tailnet(outside.parse().unwrap()), "{outside}");
+    }
+}
+
+#[test]
+fn a_minted_token_is_let_in_by_its_line_alone() {
+    let (token, line) = auth::mint("ci").unwrap();
+    assert!(!line.contains(&token), "the line keeps only the hash");
+    let tokens = Tokens::parse(&format!("# agents\n\n{line}\n")).unwrap();
+    assert_eq!(tokens.name(&token), Some("ci"));
+    assert_eq!(tokens.name("nope"), None);
+    assert!(auth::mint("two words").is_err());
+    assert!(Tokens::parse("ci not-a-hash").is_err());
+    assert!(Tokens::parse(&format!("{line}\n{}", line.replace("ci ", "cd "))).is_err());
+}
