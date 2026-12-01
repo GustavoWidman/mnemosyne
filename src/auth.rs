@@ -62,6 +62,11 @@ impl Gate {
         self.access
     }
 
+    /// Whether someone can sign in at `/auth/login`.
+    pub fn takes_password(&self) -> bool {
+        self.access.rule().credentials && self.password.is_some()
+    }
+
     /// Who a request from `from` with `headers` is, if it may do `op`. Tailscale is asked only
     /// when the access mode lets tailnet nodes in, and only about a tailnet address.
     pub async fn admit(
@@ -95,7 +100,7 @@ impl Gate {
 
     /// A new session's id when `attempt` is the password.
     pub async fn sign_in(self: &Arc<Self>, attempt: String) -> Result<String, SignIn> {
-        if !self.access.rule().credentials || self.password.is_none() {
+        if !self.takes_password() {
             return Err(SignIn::NoPassword);
         }
         let now = Instant::now();
