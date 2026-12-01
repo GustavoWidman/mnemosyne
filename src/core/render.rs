@@ -20,12 +20,14 @@ impl<S: Snapshot> View<'_, S> {
     /// Part `part` (from 1) of the wake document as of `t` memories, or of every memory now.
     ///
     /// A block with no summary yet prints as its two halves, recursively, so wake always
-    /// answers. After the last part comes the compression prompt for `next`, if given.
+    /// answers. After the last part comes the compression prompt `next` returns, if any. It is
+    /// called only for the last part, so a store can render it from the current memory and
+    /// hand out work only to a reader who finished.
     pub fn wake(
         &self,
         part: usize,
         t: Option<u64>,
-        next: Option<Block>,
+        next: impl FnOnce() -> Result<Option<String>, S::Error>,
     ) -> Result<String, Error<S::Error>> {
         let len = self.snapshot.memory_count().map_err(Error::Store)?;
         let t = t.unwrap_or(len);
@@ -74,13 +76,8 @@ impl<S: Snapshot> View<'_, S> {
             .unwrap();
         } else {
             out.push_str("End of memory.");
-            if let Some(block) = next {
-                write!(
-                    out,
-                    "\n\n{}",
-                    self.compression(block).map_err(Error::Store)?
-                )
-                .unwrap();
+            if let Some(prompt) = next().map_err(Error::Store)? {
+                write!(out, "\n\n{prompt}").unwrap();
             }
         }
         Ok(out)

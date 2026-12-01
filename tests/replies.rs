@@ -62,6 +62,11 @@ fn view<'a>(memory: &'a InMemory, knobs: &'a Knobs, voice: &'a Voice) -> View<'a
     }
 }
 
+/// No compression prompt after the last part.
+fn nothing() -> Result<Option<String>, std::convert::Infallible> {
+    Ok(None)
+}
+
 fn last_line(text: &str) -> &str {
     text.lines().last().unwrap()
 }
@@ -70,7 +75,9 @@ fn last_line(text: &str) -> &str {
 fn wake_prints_every_memory_when_they_fit() {
     let memory = memories(3, 0);
     let knobs = Knobs::default();
-    let text = view(&memory, &knobs, &cli()).wake(1, None, None).unwrap();
+    let text = view(&memory, &knobs, &cli())
+        .wake(1, None, nothing)
+        .unwrap();
     assert_eq!(
         text,
         "#0 2026-12-01 memory 0\n#1 2026-12-01 memory 1\n#2 2026-12-01 memory 2\nEnd of memory."
@@ -85,7 +92,9 @@ fn wake_prints_summaries_where_the_cover_folds_memories() {
         wake_lines: 2,
         ..Knobs::default()
     };
-    let text = view(&memory, &knobs, &cli()).wake(1, None, None).unwrap();
+    let text = view(&memory, &knobs, &cli())
+        .wake(1, None, nothing)
+        .unwrap();
     assert_eq!(
         text,
         "#0-7 summary of 0-7\n#8-15 summary of 8-15\nEnd of memory."
@@ -105,7 +114,9 @@ fn wake_prints_the_halves_of_a_block_with_no_summary() {
     for b in ["0-3", "4-7", "8-11"] {
         memory.save(block(b), entry(&format!("quad {b}"))).unwrap();
     }
-    let text = view(&memory, &knobs, &cli()).wake(1, None, None).unwrap();
+    let text = view(&memory, &knobs, &cli())
+        .wake(1, None, nothing)
+        .unwrap();
     assert_eq!(
         text,
         "#0-3 quad 0-3\n#4-7 quad 4-7\n#8-11 quad 8-11\n#12-13 pair 12-13\n#14-15 pair 14-15\n\
@@ -113,7 +124,7 @@ fn wake_prints_the_halves_of_a_block_with_no_summary() {
     );
 
     let bare = memories(16, 0);
-    let text = view(&bare, &knobs, &cli()).wake(1, None, None).unwrap();
+    let text = view(&bare, &knobs, &cli()).wake(1, None, nothing).unwrap();
     assert_eq!(text.lines().count(), 17, "16 memories and the end line");
 }
 
@@ -121,7 +132,9 @@ fn wake_prints_the_halves_of_a_block_with_no_summary() {
 fn wake_without_summaries_prints_one_line_per_memory_in_order() {
     let memory = memories(500, 0);
     let knobs = Knobs::default();
-    let text = view(&memory, &knobs, &cli()).wake(1, None, None).unwrap();
+    let text = view(&memory, &knobs, &cli())
+        .wake(1, None, nothing)
+        .unwrap();
     let lines: Vec<&str> = text.lines().filter(|l| l.starts_with('#')).collect();
     assert_eq!(lines.len(), 500);
     assert!(
@@ -137,7 +150,9 @@ fn wake_with_summaries_prints_one_line_per_cover_span() {
     let mut memory = memories(1000, 0);
     summarize(&mut memory, 1000, 0);
     let knobs = Knobs::default();
-    let text = view(&memory, &knobs, &cli()).wake(1, None, None).unwrap();
+    let text = view(&memory, &knobs, &cli())
+        .wake(1, None, nothing)
+        .unwrap();
     let lines = text.lines().filter(|l| l.starts_with('#')).count();
     assert_eq!(lines, cover(1000, 96).len());
     assert_eq!(lines, 96);
@@ -149,7 +164,7 @@ fn read_all(memory: &InMemory, knobs: &Knobs, voice: &Voice, t: u64) -> Vec<Stri
     let mut parts = Vec::new();
     let mut part = 1;
     loop {
-        let text = view.wake(part, Some(t), None).unwrap();
+        let text = view.wake(part, Some(t), nothing).unwrap();
         let end = last_line(&text).to_owned();
         parts.push(text);
         if end == "End of memory." {
@@ -237,7 +252,7 @@ fn every_part_but_the_last_ends_with_the_command_for_the_next() {
 }
 
 #[test]
-fn the_last_part_ends_with_the_compression_it_is_handed() {
+fn the_last_part_ends_with_the_compression_prompt_it_is_handed() {
     let knobs = Knobs::default();
     let memory = memories(5, 0);
     let expected = [
@@ -248,7 +263,9 @@ fn the_last_part_ends_with_the_compression_it_is_handed() {
         let view = view(&memory, &knobs, voice);
         let next = next_nap(&memory).unwrap();
         assert_eq!(next, Some(block("0-1")));
-        let text = view.wake(1, None, next).unwrap();
+        let text = view
+            .wake(1, None, || next.map(|b| view.compression(b)).transpose())
+            .unwrap();
         assert!(
             text.contains("End of memory.\n\nCompress #0-1 into one line of at most 280 bytes.")
         );
@@ -284,7 +301,7 @@ fn an_empty_memory_asks_for_its_first_note() {
     let knobs = Knobs::default();
     let expected = ["mnem note \"<one line>\"", "note(text=\"<one line>\")"];
     for (voice, note) in voices().iter().zip(expected) {
-        let text = view(&memory, &knobs, voice).wake(1, None, None).unwrap();
+        let text = view(&memory, &knobs, voice).wake(1, None, nothing).unwrap();
         assert!(text.ends_with(note), "{text}");
     }
 }
@@ -296,12 +313,12 @@ fn wake_refuses_a_future_snapshot_or_a_missing_part() {
     let voice = cli();
     let view = view(&memory, &knobs, &voice);
     assert_eq!(
-        view.wake(1, Some(11), None),
+        view.wake(1, Some(11), nothing),
         Err(Error::Refused(Refusal::Future { t: 11, len: 10 }))
     );
     for part in [0, 2] {
         assert_eq!(
-            view.wake(part, Some(10), None),
+            view.wake(part, Some(10), nothing),
             Err(Error::Refused(Refusal::NoPart { part, parts: 1 }))
         );
     }
