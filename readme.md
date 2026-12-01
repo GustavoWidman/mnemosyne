@@ -160,7 +160,7 @@ there is no lock for agents to take, because nothing they do needs one:
   admission check settles any race the leases miss.
 
 every memory and summary also keeps the server's clock at the moment it was
-written and the hostname of the machine that sent it. those live in the
+written and who wrote it, as [access](#access) names them. those live in the
 database only. no reply prints them.
 
 ## banks
@@ -178,6 +178,78 @@ $ MNEMOSYNE_BANK=demo mnem wake
 No memory is named demo. If that is the name you meant, create it: mnem init
 ```
 
+## access
+
+`mnemosyned --access` decides who gets in. the server checks every request
+before it touches a bank, in one of four modes:
+
+| mode | on the tailnet | off the tailnet |
+|---|---|---|
+| `tailnet` | let in as the node | refused |
+| `tailnet-or-password` | let in as the node | a token or a session |
+| `password`, the default | a token or a session | a token or a session |
+| `public` | anyone reads, writing takes a token or a session | the same |
+
+wake, zoom, recall and showing the config are reads. everything else is a
+write. that includes `mnem nap` with no arguments, because being handed a
+compression takes a lease on it, and export, because it hands over the whole
+memory at once. a caller that may read but not write gets wake without the
+compression prompt at the end, so an anonymous reader never holds a lease.
+
+whoever gets in is who the database records as the writer: the node's name,
+the token's name, or `session`.
+
+**tailnet nodes.** in the two tailnet modes, the server takes the address the
+tcp connection came from. when it's a tailnet address (100.64.0.0/10 or
+fd7a:115c:a1e0::/48), the server asks tailscaled's LocalAPI socket for a
+`whois` on it, and the answer names the node. with `--tailnet-capability`,
+the node also needs that app capability granted toward the server in the
+tailnet policy. a tagged node has no user behind it and gets in by its node
+name all the same. headers never count. a request through a proxy arrives from
+the proxy's address, so it's off the tailnet and needs a credential, whatever
+`X-Forwarded-For` or `Tailscale-User-Login` it carries. a whois that fails
+also puts the caller off the tailnet. in `tailnet` mode, tokens and sessions
+count for nothing.
+
+**tokens.** an agent sends `Authorization: Bearer <token>`, and `mnem` sends
+whatever `MNEMOSYNE_TOKEN` holds, or the contents of the file
+`MNEMOSYNE_TOKEN_FILE` or the config file's `token_file` names. the server
+reads its tokens from `--tokens-file`, one `name sha256` line each, so it
+never stores a token itself. `mnemosyned token` makes both halves:
+
+```text
+$ mnemosyned token laptop
+The token, for MNEMOSYNE_TOKEN or a token file on the agent's machine:
+bab506256a8f3735e8c425da8019efdf5cde0e035b158fc4bb8dc742567e7722
+The line that lets it in, for the server's tokens file:
+laptop 238f70743d6002691443494421c242ed40440254d0abf1018937e9aaeb2aef81
+```
+
+a token the file doesn't hold is refused outright, reads in `public` mode
+included, so a typo fails loudly instead of quietly reading as nobody.
+
+**the password.** people sign in at `POST /auth/login` with
+`{"password": "..."}`. the server checks it against the argon2id hash in
+`--password-hash-file`, which `printf %s 'the password' | mnemosyned
+password-hash` prints, and answers with a session cookie: `HttpOnly`,
+`SameSite=Strict`, and `Secure` when the request came through a proxy that
+sets `X-Forwarded-Proto: https`. a session lasts 7 days, works anywhere a
+token does, and ends with `POST /auth/logout`. after 5 wrong passwords in a
+minute, the server turns every attempt away, the right password included,
+until the oldest wrong one is a minute old.
+
+a refused request gets a 401 when a credential would let it in and a 403 when
+nothing would (a tailnet node the policy doesn't grant, or anyone off the
+tailnet in `tailnet` mode). the reply says what to set:
+
+```text
+$ mnem note "written without one"
+This memory server needs a token. Set MNEMOSYNE_TOKEN to it, or MNEMOSYNE_TOKEN_FILE or token_file in ~/.config/mnemosyne/config.toml to a file holding it. The server's owner makes one with: mnemosyned token <name>
+```
+
+`password` is the default because a memory anyone can write to fills up with
+a lot of new opinions.
+
 ## settings
 
 `mnem` finds its server and bank in the environment, then in
@@ -188,12 +260,18 @@ then in the defaults. an empty variable counts as unset.
 |---|---|---|
 | `MNEMOSYNE_URL` | `url` | `http://127.0.0.1:45732` |
 | `MNEMOSYNE_BANK` | `bank` | `default` |
+| `MNEMOSYNE_TOKEN` | | none |
+| `MNEMOSYNE_TOKEN_FILE` | `token_file` | none |
 
 ```toml
 # ~/.config/mnemosyne/config.toml
 url = "http://100.101.102.103:45732"
 bank = "default"
+token_file = "token" # a relative path is found next to this file
 ```
+
+`MNEMOSYNE_TOKEN` wins over both files, and `MNEMOSYNE_TOKEN_FILE` over
+`token_file`.
 
 any other key in the file is an error, so a misspelled `ulr` fails loudly
 instead of sending every note to localhost.
@@ -212,13 +290,23 @@ bytes, and the id, the date and the separators take up to 40 of them, so
 anything longer couldn't be exported. a lower limit applies to new text only.
 memories already saved keep reading fine.
 
-`mnemosyned` takes three flags, each with an environment variable:
+`mnemosyned` takes these flags, each with an environment variable:
 
 | flag | variable | default |
 |---|---|---|
 | `--listen` | `MNEMOSYNE_LISTEN` | `127.0.0.1:45732` |
 | `--database` | `MNEMOSYNE_DATABASE` | none, required |
 | `--lease-seconds` | `MNEMOSYNE_LEASE_SECONDS` | 120 |
+| `--access` | `MNEMOSYNE_ACCESS` | `password` |
+| `--tokens-file` | `MNEMOSYNE_TOKENS_FILE` | none |
+| `--password-hash-file` | `MNEMOSYNE_PASSWORD_HASH_FILE` | none |
+| `--tailnet-capability` | `MNEMOSYNE_TAILNET_CAPABILITY` | none, every node gets in |
+| `--tailscale-socket` | `MNEMOSYNE_TAILSCALE_SOCKET` | `/run/tailscale/tailscaled.sock`, `/var/run/tailscaled.socket` on macos |
+
+`--listen` can be given more than once, or as a comma-separated list in the
+variable, to listen on a tailnet address and on loopback for a proxy at once.
+every mode but `tailnet` refuses to start with neither `--tokens-file` nor
+`--password-hash-file`, since nobody could ever write.
 
 the database is created on first start. it records its layout version, and a
 `mnemosyned` older than the database refuses to open it.
@@ -364,6 +452,8 @@ bank that doesn't exist), and a 5xx a failure of the database.
 | `POST` | `/v1/banks/{bank}/config` | `{"set": ["NAME=VALUE"]}` | the knobs after the settings |
 | `POST` | `/v1/banks/{bank}/import` | a dump | how much was imported |
 | `GET` | `/v1/banks/{bank}/export` | | a dump |
+| `POST` | `/auth/login` | `{"password"}` | a session cookie |
+| `POST` | `/auth/logout` | | the session ended |
 | `GET` | `/healthz` | | `ok` |
 
 a note's `date` is `YYYY-MM-DD` and its `request` is a UUID, the id a retry
@@ -371,13 +461,13 @@ repeats. a dump is `{"knobs", "memories": [{"date", "text"}], "summaries":
 [{"block", "text"}]}`, memories in id order and summaries by size, then
 position. an import body may be up to 512 MiB.
 
-two request headers say who's asking. `mnemosyne-program` is what the client
-was run as, and replies start every command they name with it (`mnem` when it
-is missing). `mnemosyne-source` is the machine, stored with everything it
-writes (`unknown` when it is missing).
+a request proves who it is with `Authorization: Bearer <token>` or the
+session cookie, as [access](#access) describes. `mnemosyne-program` says what
+the client was run as, and replies start every command they name with it
+(`mnem` when it is missing).
 
 ```text
-$ curl -i -X PUT http://127.0.0.1:45732/v1/banks/curly
+$ curl -i -X PUT -H "authorization: Bearer $MNEMOSYNE_TOKEN" http://127.0.0.1:45732/v1/banks/curly
 HTTP/1.1 201 Created
 content-type: text/plain; charset=utf-8
 content-length: 63
@@ -393,51 +483,68 @@ the flake exports `packages.default`, which holds both `mnem` and
 
 ```nix
 # the machine that keeps the memory
-{ inputs, ... }:
+{ config, inputs, ... }:
 {
   imports = [ inputs.mnemosyne.nixosModules.default ];
 
   services.mnemosyne = {
     enable = true;
-    address = "100.101.102.103"; # this machine's tailnet address
+    addresses = [ "100.101.102.103" ]; # this machine's tailnet address
     openFirewall = true;
+    access = "tailnet-or-password";
+    tokensFile = config.age.secrets.mnemosyne-tokens.path;
   };
 }
 ```
 
-`services.mnemosyne` takes `address` (`127.0.0.1` by default), `port`
-(45732), `openFirewall` (off), `leaseSeconds` (120) and `package`. the
-module runs `mnemosyne.service` as a dynamic user with the usual systemd
-hardening, keeps the database at `/var/lib/mnemosyne/memory.sqlite`, readable
-by that user alone, and restarts it 5 seconds after a failure. on stop, the
-server finishes the requests in flight before it exits.
+`services.mnemosyne` takes `addresses` (`[ "127.0.0.1" ]` by default), `port`
+(45732), `openFirewall` (off), `leaseSeconds` (120), `access` (`password`),
+`tokensFile`, `passwordHashFile`, `tailnetCapability`, `tailscaleSocket` and
+`package`. the module runs `mnemosyne.service` as a dynamic user with the
+usual systemd hardening, keeps the database at
+`/var/lib/mnemosyne/memory.sqlite`, readable by that user alone, and restarts
+it 5 seconds after a failure. systemd hands the tokens and password files to
+the service with `LoadCredential`, so they can stay readable by root alone.
+the unit starts after `tailscaled.service` when tailscale is on, and reaches
+its socket from inside the sandbox, since tailscaled answers `whois` to any
+local user. on stop, the server finishes the requests in flight before it
+exits.
 
 every machine an agent runs on needs `mnem` and the server's address:
 
 ```nix
 # every machine with an agent on it, nixos or nix-darwin
-{ inputs, pkgs, ... }:
+{ config, inputs, pkgs, ... }:
 {
   environment.systemPackages = [
     inputs.mnemosyne.packages.${pkgs.stdenv.hostPlatform.system}.default
   ];
   environment.variables.MNEMOSYNE_URL = "http://100.101.102.103:45732";
+  # only off the tailnet, or when the server's access mode asks for tokens
+  environment.variables.MNEMOSYNE_TOKEN_FILE = config.age.secrets.mnemosyne-token.path;
 }
 ```
 
 the module doesn't put `mnem` on the server's own path either, so add the
 package there too if an agent runs on it. without nix, `cargo build --release`
-gives you both binaries, and `mnemosyned --database memory.sqlite` is the whole
-setup.
+gives you both binaries, and `mnemosyned --database memory.sqlite
+--tokens-file tokens` is the whole setup.
 
 ## sharp edges
 
 a few things mnemosyne leaves to you:
 
-- **there is no authentication.** anyone who can reach the port can read every
-  bank and write to any of them, over plain http. keep `mnemosyned` on
-  localhost or on a network you trust, like a tailnet, or put a proxy in front
-  of it that terminates TLS and checks who's asking.
+- **it speaks plain http.** tokens, the password and session cookies cross
+  the network as they are unless something wraps them. on a tailnet,
+  wireguard does. anywhere else, put a proxy that terminates TLS in front,
+  listen on loopback for it, and have it set `X-Forwarded-Proto` so the
+  cookie comes back `Secure`.
+- **access is all or nothing per server.** a caller that gets in reads or
+  writes every bank. a memory that needs other people kept out goes on a
+  server of its own.
+- **sessions live in the server's memory.** a restart signs every browser
+  out. the tokens and the password hash are read once at start, so a new
+  token takes a restart too.
 - **leases live in the server's memory.** a restart forgets them. the worst
   that does is two agents writing the same summary, and the server refuses
   the second one.
@@ -456,7 +563,7 @@ a few things mnemosyne leaves to you:
 ├── nix/
 │   ├── package.nix       # the crane build, with the tests and clippy as checks
 │   ├── checks.nix        # the vm test, on linux only
-│   ├── test.nix          # the nixos module, booted in a vm and hammered from four shells
+│   ├── test.nix          # the nixos module, booted in two vms and hammered from four shells
 │   └── modules/
 │       ├── common.nix    # services.mnemosyne's options
 │       └── nixos.nix     # mnemosyne.service
@@ -465,6 +572,8 @@ a few things mnemosyne leaves to you:
 │   ├── store.rs          # every bank in one SQLite database
 │   ├── lease.rs          # which compression is out with which agent
 │   ├── service.rs        # every operation, from request to reply text
+│   ├── auth.rs           # who may read and write, checked before every request
+│   ├── auth/             # the access table, tokens, the password, sessions and tailnet whois
 │   ├── server.rs         # the http routes
 │   ├── api.rs            # what goes over the wire
 │   ├── client.rs         # the http client mnem uses
@@ -478,6 +587,8 @@ a few things mnemosyne leaves to you:
     ├── model.rs          # the tree, the blocks and the admission rules
     ├── replies.rs        # every reply's exact text
     ├── server.rs         # parallel notes, leases and stable parts, over http
+    ├── access.rs         # every access mode against every kind of caller
+    ├── auth.rs           # tokens, sessions and wrong passwords, over http
     └── optmem.rs         # import, wake and export through mnem
 ```
 
@@ -527,7 +638,12 @@ so regenerating it never touches a real memory.
 
 the vm test boots the module, sends 100 notes from four shells at once,
 checks that they got ids 0 to 99 with nothing lost or doubled, writes every
-summary, restarts the service and wakes through all of it.
+summary, restarts the service and wakes through all of it. then it checks
+`password` mode refuses mnem without its token, signs in with the password
+and writes with the cookie until it signs out, and boots a second machine in
+`public` mode that lets anyone read and only a token write. a vm has no
+tailnet, so the tailnet modes are checked by `tests/access.rs`, against a fake
+tailscaled answering `whois` on a unix socket.
 
 ---
 
