@@ -309,32 +309,30 @@ async fn log(
     let bank = bank(&name, &viewer)?;
     let typed = filter.pattern.filter(|p| !p.trim().is_empty());
     let source = filter.source.filter(|s| !s.is_empty());
-    let pattern = typed.as_deref().map(str::parse::<Pattern>).transpose();
+    let (pattern, error) = match typed.as_deref().map(str::parse::<Pattern>) {
+        None => (None, None),
+        Some(Ok(pattern)) => (Some(pattern), None),
+        Some(Err(error)) => (None, Some(error.to_string())),
+    };
     let number = filter.page.unwrap_or(1).max(1);
-    let (at, of) = (bank.clone(), source.clone());
-    let compiled = pattern.as_ref().ok().cloned().flatten();
     let skip = (number - 1) * LOG_PAGE as u64;
+    let (at, of) = (bank.clone(), source.clone());
     let (overview, log) = read(&app, &viewer, move |s| {
-        let log = s.log(
-            &at,
-            compiled.as_ref(),
-            of.as_deref(),
-            (skip, LOG_PAGE),
-            &voice(),
-        )?;
+        let page = (skip, LOG_PAGE);
+        let log = s.log(&at, pattern.as_ref(), of.as_deref(), page, &voice())?;
         Ok((s.overview(&at, &voice())?, log))
     })
     .await?;
+    let status = match error {
+        Some(_) => StatusCode::BAD_REQUEST,
+        None => StatusCode::OK,
+    };
     let query = page::LogQuery {
         pattern: typed.as_deref(),
         source: source.as_deref(),
         page: number,
         per_page: LOG_PAGE as u64,
-        error: pattern.as_ref().err().map(|error| error.to_string()),
-    };
-    let status = match query.error {
-        Some(_) => StatusCode::BAD_REQUEST,
-        None => StatusCode::OK,
+        error,
     };
     Ok(html(status, page::log(&viewer, &overview, &log, &query)))
 }

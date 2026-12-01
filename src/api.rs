@@ -22,11 +22,12 @@
 //! | POST   | `/auth/login`           | [`Login`]  | a session cookie                      |
 //! | POST   | `/auth/logout`          |            | the session ended                     |
 //!
-//! `GET /healthz` answers `ok`, and `/mcp/{bank}` serves the same bank as MCP tools, through
-//! the same access gate; see [`crate::mcp`]. Wake, zoom, recall and reading the config are
-//! reads; every other bank route is a write, nap and export included, and the server's access
-//! mode says who may do which. A caller proves who it is with `Authorization: Bearer <token>`
-//! or the session cookie `/auth/login` sets, and the server records who wrote what by that. The
+//! `GET /healthz` answers `ok`, `/mcp/{bank}` serves the same bank as MCP tools, through the
+//! same access gate (see [`crate::mcp`]), and `/dashboard` serves the dashboard's pages to a
+//! browser. Wake, zoom, recall and reading the config are reads; every other bank route is a
+//! write, nap and export included, and the server's access mode says who may do which. A
+//! caller proves who it is with `Authorization: Bearer <token>` or the session cookie
+//! `/auth/login` sets, and the server records who wrote what by that. The
 //! [`PROGRAM`] header says what the client was invoked as, so replies name commands that run.
 //!
 //! A wake that ends the document, a nap without arguments, a note and a saved summary may hand
