@@ -1,5 +1,8 @@
 //! The HTTP face of [`Service`]; [`crate::api`] describes the routes. Every bank route reads
-//! or writes, and [`Gate`] decides who may.
+//! or writes, and [`Gate`] decides who may. The dashboard under `/dashboard` is a face of the
+//! same service, for people, behind the same gate.
+
+mod web;
 
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -65,6 +68,7 @@ pub fn router(service: Arc<Service>, gate: Arc<Gate>) -> Router {
             "/mcp/{bank}",
             any_service(mcp).layer(middleware::from_fn_with_state(app.clone(), visit)),
         )
+        .merge(web::routes())
         .with_state(app)
 }
 
@@ -164,11 +168,7 @@ async fn visit(
 }
 
 async fn admit(parts: &Parts, app: &App, op: Op) -> Result<(Caller, Principal), Response> {
-    let principal = app
-        .gate
-        .admit(peer(parts), &parts.headers, op)
-        .await
-        .map_err(denied)?;
+    let principal = check(parts, app, op).await.map_err(denied)?;
     let program = parts
         .headers
         .get(api::PROGRAM)
@@ -183,6 +183,11 @@ async fn admit(parts: &Parts, app: &App, op: Op) -> Result<(Caller, Principal), 
         source: principal.to_string(),
     };
     Ok((caller, principal))
+}
+
+/// Who the request is, if the gate lets it do `op`.
+async fn check(parts: &Parts, app: &App, op: Op) -> Result<Principal, Denied> {
+    app.gate.admit(peer(parts), &parts.headers, op).await
 }
 
 fn denied(denied: Denied) -> Response {
