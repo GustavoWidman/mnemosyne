@@ -1,36 +1,5 @@
 use std::fmt;
 
-/// The sizes one memory works with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Knobs {
-    /// How many lines the wake document aims for.
-    pub wake_lines: usize,
-    /// The longest a memory or a summary may be, in UTF-8 bytes.
-    pub entry_bytes: usize,
-    /// The most bytes one printed part holds, counting a newline per line.
-    pub part_bytes: usize,
-    /// The most lines one printed part holds.
-    pub part_lines: usize,
-}
-
-impl Default for Knobs {
-    fn default() -> Self {
-        Self {
-            wake_lines: 96,
-            entry_bytes: 280,
-            part_bytes: 20_000,
-            part_lines: 500,
-        }
-    }
-}
-
-impl Knobs {
-    /// Parses text written now, against this memory's byte limit.
-    pub fn entry(&self, text: &str) -> Result<Entry, EntryError> {
-        Entry::new(text, self.entry_bytes)
-    }
-}
-
 /// The text of one memory or one summary: trimmed, non-empty, a single line.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Entry(String);

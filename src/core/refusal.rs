@@ -68,6 +68,7 @@ impl<E> From<Refusal> for Error<E> {
     }
 }
 
-pub(super) fn plural(n: u64, one: &str, many: &str) -> String {
+/// `n` and the word for that many, like `1 memory` or `3 memories`.
+pub fn plural(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }

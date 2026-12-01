@@ -12,6 +12,8 @@ pub enum Voice {
 /// A follow-up a reply names. CLI subcommands and MCP tools carry these names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    /// Create the memory.
+    Init,
     /// Read the memory from the start, at its current length.
     Wake,
     /// Read part `part` of the wake document as of `t` memories.
@@ -37,6 +39,7 @@ impl Voice {
         match self {
             Self::Cli { program } => {
                 let args = match command {
+                    Command::Init => "init".to_owned(),
                     Command::Wake => "wake".to_owned(),
                     Command::WakePart { part, t } => format!("wake {part} {t}"),
                     Command::Note => format!("note \"{LINE}\""),
@@ -48,6 +51,7 @@ impl Voice {
                 format!("{program} {args}")
             }
             Self::Mcp => match command {
+                Command::Init => "init()".to_owned(),
                 Command::Wake => "wake()".to_owned(),
                 Command::WakePart { part, t } => format!("wake(part={part}, t={t})"),
                 Command::Note => format!("note(text=\"{LINE}\")"),

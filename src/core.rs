@@ -6,6 +6,7 @@
 
 mod block;
 mod entry;
+mod knobs;
 mod memory;
 mod page;
 mod recall;
@@ -16,11 +17,12 @@ mod tree;
 mod voice;
 
 pub use block::{Block, BlockError, Span};
-pub use entry::{Entry, EntryError, Knobs};
+pub use entry::{Entry, EntryError};
+pub use knobs::{Knob, KnobError, Knobs, MAX_ENTRY_BYTES};
 pub use memory::{Date, DateError, Memory, MemoryId};
 pub use page::paginate;
 pub use recall::{Pattern, PatternError, Recall};
-pub use refusal::{Error, Refusal};
+pub use refusal::{Error, Refusal, plural};
 pub use render::View;
 pub use snapshot::{InMemory, Snapshot, admit, next_nap, ready};
 pub use tree::{cover, pending, pending_count};
