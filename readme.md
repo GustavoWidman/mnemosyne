@@ -6,9 +6,9 @@ relearning what the one on the server found out yesterday.
 mnemosyne keeps an agent's long-term memory on a server. `mnemosyned` holds
 every memory in one SQLite database and serves it over http, and agents read
 and write it with `mnem`, a small cli that runs on any machine that can reach
-the server. an agent opens every session with `mnem wake`, saves what it
-learns with `mnem note`, and now and then compresses old memories into
-summaries it writes itself.
+the server, or as mcp tools the same server serves. an agent opens every
+session with `mnem wake`, saves what it learns with `mnem note`, and now and
+then compresses old memories into summaries it writes itself.
 
 the model is [OptMem](https://github.com/VictorTaelin/OptMem)'s: an
 append-only log of one-line memories, a binary tree of summaries that agents
@@ -323,6 +323,9 @@ mnem wake
 # read part 2 of the document at mark 33, as the previous part says
 mnem wake 2 33
 
+# read every part in one output, with nothing between them, for a startup hook
+mnem wake --all
+
 # save one memory, one line
 mnem note "deploys go through coeus; never nixos-rebuild switch on a server by hand"
 
@@ -350,6 +353,9 @@ mnem config wake_lines= part_lines=
 # load an OptMem memory directory into an empty bank, or write one out
 mnem import tests/optmem/store
 mnem export ./exported
+
+# print how an agent uses the memory, for its CLAUDE.md or AGENTS.md
+mnem instructions
 ```
 
 a note that fills a block hands out its compression right away:
@@ -395,9 +401,100 @@ that can't be reached is a one-line `mnem: cannot reach the memory server at
 <url>: <why>`.
 
 the agent side is a few lines in whatever instructions it reads at startup (a
-`CLAUDE.md`, an `AGENTS.md`): run `mnem wake` before anything else and do what
-it prints, to the end, and run `mnem note` whenever something worth keeping
-happens. any reply that wants something done names the command for it.
+`CLAUDE.md`, an `AGENTS.md`). `mnem instructions` prints them, needs no
+server to do it, and is what `mnem init` points at:
+
+```text
+$ mnem instructions
+You have a long-term memory that every agent on every machine shares. It outlives this session.
+
+- Start every session with mnem wake, before anything else, and read every part it names until the line "End of memory."
+- Save each durable fact, decision and lesson as it comes up, as one line of at most 280 bytes: mnem note "<one line>". Do not save transient status, or what the memory already holds.
+- When a reply hands you a compression, do it before your next action and save it with the command the reply names.
+- For older memories, search with mnem recall "<pattern>", or open a block the memory names, such as #0-15, with mnem zoom 0-15.
+- Subagents never read or write the memory: they cannot judge what it already holds. Tell every subagent you start not to use it.
+```
+
+past that, any reply that wants something done names the command for it.
+
+## startup hooks
+
+`mnem wake --all` prints the whole wake document in one output: every part at
+one mark, with no part header or `Read on` line between them, then
+`End of memory.` and the compression prompt, if one is waiting. it's for a
+harness that runs a command when a session starts and hands its stdout to the
+agent, so the agent starts out awake without spending a tool call on it.
+
+claude code's `SessionStart` hook does that with whatever a command prints to
+stdout. in `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|clear|compact",
+        "hooks": [{ "type": "command", "command": "mnem wake --all" }]
+      }
+    ]
+  }
+}
+```
+
+claude code caps that output at 10,000 characters and hands anything longer
+to the agent as a file path and a 2,000-character preview. a document of 96
+lines of up to 280 bytes can run past that, so lower `wake_lines` for a bank
+that gets there, or leave the hook out and let the agent run `mnem wake`
+itself.
+
+## mcp
+
+`mnemosyned` also serves every bank as an mcp server, over streamable http at
+`/mcp/{bank}`, on the same addresses as everything else. an agent whose
+harness speaks mcp needs nothing on its own machine: no `mnem`, no config
+file, no local process, just the url and a token.
+
+| tool | access | reply |
+|---|---|---|
+| `wake(part?, mark?)` | read | one part of the wake document, part 1 at the bank's current mark by default |
+| `note(text)` | write | the memory's id, maybe a compression |
+| `nap(block?, text?)` | write | with neither, the next compression nobody holds. with both, saved, and the next compression |
+| `recall(pattern)` | read | the newest memories a case-insensitive regex matches |
+| `zoom(block)` | read | the block's two halves |
+
+each tool calls the same code as the `mnem` command of the same name and
+answers the same text, except that every command a reply names reads as a
+tool call: `Read on: wake(part=2, mark=33)`, `Save it: nap(block="0-1",
+text="<one line>")`. at initialize, the server hands over the text
+`mnem instructions` prints, written the same way. creating a bank, forgetting,
+settings, import and export have no tool. they stay with `mnem`, and a bank
+that doesn't exist says to run `mnem init`. a note through mcp carries no
+date of its own, so it gets the server's.
+
+every request to `/mcp/{bank}` goes through the same gate as the http api.
+the gate lets a request in if it may read, and each call to `note` or `nap`
+checks whether it may also write. a call it may not make comes back as a tool
+error carrying the gate's refusal, the same text a refused `mnem note`
+prints. a refusal from the memory itself, like a part that doesn't exist or a
+summary that's already saved, is a tool error too, so the agent reads what to
+do instead of a protocol failure. on a `public` server, anyone can wake,
+recall and zoom, and wake never hands them a compression. whoever the gate let
+in is who the database records as the writer, as with the http api.
+
+the server keeps no mcp session. every request stands alone and passes the
+gate on its own, so a restart costs a client nothing. a request carrying an
+`Origin` header is refused with a 403, since only a browser sends one, and no
+web page needs to talk to your memory.
+
+with claude code, from the project the agent works in:
+
+```bash
+claude mcp add --transport http mnemosyne http://100.101.102.103:45732/mcp/default \
+  --header "Authorization: Bearer $MNEMOSYNE_TOKEN" --scope local
+```
+
+`claude mcp list` then shows it as `✔ Connected`. in `tailnet` mode, a machine
+on the tailnet can leave the header out.
 
 ## optmem directories
 
@@ -424,6 +521,8 @@ wake prints, and export it back byte for byte.
 ```text
 $ mnem init
 Created the memory optmem. Save a memory: mnem note "<one line>"
+
+Print the instructions for your agents' CLAUDE.md or AGENTS.md: mnem instructions
 $ mnem import tests/optmem/store
 Imported 200 memories and 197 summaries into optmem. Read it: mnem wake
 $ mnem export ./exported
@@ -442,6 +541,7 @@ bank that doesn't exist), and a 5xx a failure of the database.
 |---|---|---|---|
 | `PUT` | `/v1/banks/{bank}` | | 201 when created, 200 when it was already there |
 | `GET` | `/v1/banks/{bank}/wake?part=&mark=` | | one part of the wake document, part 1 by default, at the bank's current mark by default |
+| `GET` | `/v1/banks/{bank}/wake?all=true` | | every part of the wake document, with nothing between them |
 | `POST` | `/v1/banks/{bank}/notes` | `{"text", "date", "request"}` | the memory's id, maybe a compression |
 | `GET` | `/v1/banks/{bank}/nap` | | the next compression nobody holds, if any |
 | `POST` | `/v1/banks/{bank}/naps` | `{"block", "text"}` | saved, and the next compression |
@@ -454,6 +554,7 @@ bank that doesn't exist), and a 5xx a failure of the database.
 | `GET` | `/v1/banks/{bank}/export` | | a dump |
 | `POST` | `/auth/login` | `{"password"}` | a session cookie |
 | `POST` | `/auth/logout` | | the session ended |
+| `POST` | `/mcp/{bank}` | json-rpc | mcp, as [mcp](#mcp) describes |
 | `GET` | `/healthz` | | `ok` |
 
 a note's `date` is `YYYY-MM-DD` and its `request` is a UUID, the id a retry
@@ -470,10 +571,12 @@ the client was run as, and replies start every command they name with it
 $ curl -i -X PUT -H "authorization: Bearer $MNEMOSYNE_TOKEN" http://127.0.0.1:45732/v1/banks/curly
 HTTP/1.1 201 Created
 content-type: text/plain; charset=utf-8
-content-length: 63
-date: Tue, 01 Dec 2026 19:33:35 GMT
+content-length: 146
+date: Tue, 01 Dec 2026 20:12:37 GMT
 
 Created the memory curly. Save a memory: mnem note "<one line>"
+
+Print the instructions for your agents' CLAUDE.md or AGENTS.md: mnem instructions
 ```
 
 ## running it
@@ -549,8 +652,9 @@ a few things mnemosyne leaves to you:
   that does is two agents writing the same summary, and the server refuses
   the second one.
 - **dates come from the client.** a memory carries the local date of the
-  machine that wrote it, so two machines in different time zones can stamp
-  neighbouring memories a day apart. the order is the ids, never the dates.
+  machine that wrote it, or the server's for a note through mcp, so two
+  machines in different time zones can stamp neighbouring memories a day
+  apart. the order is the ids, never the dates.
 - **import goes into an empty bank only.** there is no merging two memories.
   import into a new bank and point `MNEMOSYNE_BANK` at it.
 
@@ -575,6 +679,7 @@ a few things mnemosyne leaves to you:
 │   ├── auth.rs           # who may read and write, checked before every request
 │   ├── auth/             # the access table, tokens, the password, sessions and tailnet whois
 │   ├── server.rs         # the http routes
+│   ├── mcp.rs            # the mcp tools at /mcp/{bank}
 │   ├── api.rs            # what goes over the wire
 │   ├── client.rs         # the http client mnem uses
 │   ├── optmem.rs         # OptMem's directory layout, read and written
@@ -589,6 +694,8 @@ a few things mnemosyne leaves to you:
     ├── server.rs         # parallel notes, leases and stable parts, over http
     ├── access.rs         # every access mode against every kind of caller
     ├── auth.rs           # tokens, sessions and wrong passwords, over http
+    ├── mcp.rs            # every tool and who may call it, through the mcp sdk's client
+    ├── cli.rs            # mnem instructions, mnem init and mnem wake --all
     └── optmem.rs         # import, wake and export through mnem
 ```
 
@@ -630,7 +737,8 @@ nix flake check    # the tests, clippy and the package, plus the vm test on linu
 the server tests run the real http server on a random port over a temporary
 database and talk to it the way `mnem` does: parallel notes with retries,
 two agents fighting over a lease, and summaries saved halfway through someone
-else's wake. the numbers that decide what wake prints are checked against
+else's wake. the mcp tests start the same server and call every tool through
+the official rust mcp sdk's own client. the numbers that decide what wake prints are checked against
 fixtures that OptMem's own functions computed (`tests/golden/generate.py`),
 and `tests/optmem/generate.py` has OptMem build a whole memory for the import
 test. it runs OptMem with `MEMORY_DIR` pointed at a fresh temporary directory,
