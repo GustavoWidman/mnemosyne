@@ -313,8 +313,10 @@ fn next_seq(db: &Connection, bank: &str) -> rusqlite::Result<i64> {
     )
 }
 
+/// Appends a memory. It takes the transaction so the id it picks and the memory it writes
+/// commit together.
 fn append(
-    db: &Connection,
+    tx: &Transaction,
     bank: &str,
     date: Date,
     text: &Entry,
@@ -322,13 +324,13 @@ fn append(
     stamp: Stamp,
 ) -> rusqlite::Result<MemoryId> {
     let id = Reader {
-        db,
+        db: tx,
         bank,
         mark: None,
     }
     .memory_count()?;
-    let seq = next_seq(db, bank)?;
-    db.execute(
+    let seq = next_seq(tx, bank)?;
+    tx.execute(
         "INSERT INTO memories (bank, id, date, text, seq, at, source, request)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
@@ -345,21 +347,23 @@ fn append(
     Ok(MemoryId(id))
 }
 
+/// Saves a summary [`admit`] accepts. It takes the transaction so the check and the write
+/// commit together.
 fn summarize(
-    db: &Connection,
+    tx: &Transaction,
     bank: &str,
     block: Block,
     text: &Entry,
     stamp: Stamp,
 ) -> Result<(), Error<rusqlite::Error>> {
     let reader = Reader {
-        db,
+        db: tx,
         bank,
         mark: None,
     };
     admit(&reader, block)?;
-    let seq = next_seq(db, bank).map_err(Error::Store)?;
-    db.execute(
+    let seq = next_seq(tx, bank).map_err(Error::Store)?;
+    tx.execute(
         "INSERT INTO summaries (bank, size, idx, text, seq, at, source)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
