@@ -49,12 +49,12 @@
             "for p in $pids; do wait $p || exit 1; done"
         )
         machine.succeed("mnem export /tmp/notes")
-        log = machine.succeed("cat /tmp/notes/LOG.txt").encode()
+        exported = machine.succeed("cat /tmp/notes/LOG.txt").encode()
         total = SHELLS * NOTES
-        assert len(log) == total * LOG_RECORD, len(log)
+        assert len(exported) == total * LOG_RECORD, len(exported)
         texts = []
         for i in range(total):
-            record = log[i * LOG_RECORD:(i + 1) * LOG_RECORD].decode().rstrip()
+            record = exported[i * LOG_RECORD:(i + 1) * LOG_RECORD].decode().rstrip()
             head, _, rest = record.partition(" ")
             assert head == f"#{i}", record
             texts.append(rest.partition(" ")[2])
