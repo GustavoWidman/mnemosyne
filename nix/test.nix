@@ -1,20 +1,42 @@
 { self }:
-{
-  name = "mnemosyne";
+let
+  token = "vm-test-token-not-a-secret";
+  password = "hunter2";
 
-  nodes.machine =
+  # the same server in another access mode, with mnem's token in every shell
+  server =
+    access:
     { pkgs, ... }:
+    let
+      mnemosyne = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+    in
     {
       imports = [ self.nixosModules.default ];
       services.mnemosyne = {
         enable = true;
+        inherit access;
         leaseSeconds = 1;
+        tokensFile = "${pkgs.writeText "tokens" "vm ${builtins.hashString "sha256" token}\n"}";
+        passwordHashFile = "${pkgs.runCommand "password-hash" { } ''
+          printf '%s' ${password} | ${mnemosyne}/bin/mnemosyned password-hash > $out
+        ''}";
       };
-      environment.systemPackages = [ self.packages.${pkgs.stdenv.hostPlatform.system}.default ];
+      environment.systemPackages = [
+        mnemosyne
+        pkgs.curl
+      ];
+      environment.variables.MNEMOSYNE_TOKEN = token;
     };
+in
+{
+  name = "mnemosyne";
+
+  nodes.machine = server "password";
+  nodes.public = server "public";
 
   testScript = ''
     import re
+    import uuid
 
     SHELLS, NOTES = 4, 25
     LOG_RECORD = 320
@@ -31,8 +53,13 @@
                 return lines
             args = f"wake {more.group(1)} {more.group(2)}"
 
-    machine.wait_for_unit("mnemosyne.service")
-    machine.wait_for_open_port(45732)
+    API = "http://127.0.0.1:45732"
+    JSON = "-H 'content-type: application/json'"
+
+    start_all()
+    for server in (machine, public):
+        server.wait_for_unit("mnemosyne.service")
+        server.wait_for_open_port(45732)
 
     with subtest("only init creates the memory"):
         refused = machine.fail("mnem note 'too early' 2>&1")
@@ -91,5 +118,46 @@
         assert machine.succeed("stat -c %s /tmp/optmem/TREE/2").strip() == str(total // 2 * 288)
         config = machine.succeed("cat /tmp/optmem/config")
         assert "WAKE_LINES = 96" in config, config
+
+    with subtest("a write without a token is refused, and one with a token accepted"):
+        refused = machine.fail("env -u MNEMOSYNE_TOKEN mnem note 'no token' 2>&1")
+        assert "MNEMOSYNE_TOKEN" in refused, refused
+        refused = machine.fail("MNEMOSYNE_TOKEN=nope mnem note 'wrong token' 2>&1")
+        assert "no such token" in refused, refused
+        refused = machine.fail("env -u MNEMOSYNE_TOKEN mnem wake 2>&1")
+        assert "MNEMOSYNE_TOKEN" in refused, refused
+        machine.succeed("mnem note 'with a token'")
+
+    def note_with(cookie: str) -> str:
+        """The status of a note sent with the cookie and no token."""
+        body = f'{{"text": "from a browser", "date": "2026-12-01", "request": "{uuid.uuid4()}"}}'
+        return machine.succeed(
+            f"curl -s -o /dev/null -w '%{{http_code}}' -X POST {API}/v1/banks/default/notes "
+            f"{JSON} -H 'cookie: {cookie}' -d '{body}'"
+        )
+
+    with subtest("signing in sets a cookie that writes until signing out"):
+        machine.fail(f"""curl -sf -X POST {API}/auth/login {JSON} -d '{{"password": "wrong"}}'""")
+        head = machine.succeed(
+            f"""curl -sf -D - -o /dev/null -X POST {API}/auth/login {JSON} """
+            f"""-d '{{"password": "${password}"}}'"""
+        )
+        set_cookie = next(h for h in head.splitlines() if h.lower().startswith("set-cookie:"))
+        assert "HttpOnly" in set_cookie and "SameSite=Strict" in set_cookie, set_cookie
+        cookie = set_cookie.split(":", 1)[1].split(";", 1)[0].strip()
+        assert note_with(cookie) == "200"
+        assert "from a browser" in machine.succeed("mnem recall browser")
+        machine.succeed(f"curl -sf -X POST {API}/auth/logout -H 'cookie: {cookie}'")
+        assert note_with(cookie) == "401"
+
+    with subtest("a public server lets anyone read and only a token write"):
+        public.succeed("mnem init")
+        public.succeed("mnem note 'written with a token'")
+        read = public.succeed("env -u MNEMOSYNE_TOKEN mnem wake")
+        assert "written with a token" in read, read
+        refused = public.fail("env -u MNEMOSYNE_TOKEN mnem note 'anonymous' 2>&1")
+        assert "MNEMOSYNE_TOKEN" in refused, refused
+        public.fail("env -u MNEMOSYNE_TOKEN mnem export /tmp/anonymous")
+        public.succeed("mnem export /tmp/owner")
   '';
 }
