@@ -9,7 +9,9 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use crate::core::{Block, Date, Entry, Error, Knobs, Memory, MemoryId, Refusal, Snapshot, admit};
+use crate::core::{
+    Block, Date, Entry, Error, Knobs, Memory, MemoryId, Refusal, Snapshot, Span, admit,
+};
 
 const SCHEMA_VERSION: i64 = 1;
 
@@ -55,6 +57,19 @@ pub struct Stamp<'a> {
     pub at: i64,
     pub source: &'a str,
 }
+
+/// Who wrote a row and when, as the store keeps it: the [`Stamp`] it was written with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Written {
+    /// The server's clock, in unix milliseconds.
+    pub at: i64,
+    pub source: String,
+}
+
+/// The summaries `forget` drops for a block: the block's own, and every summary at its size and
+/// above that covers it or comes after it. `?1` is the bank, `?2` the block's size, `?3` its
+/// first memory.
+const FORGOTTEN: &str = "bank = ?1 AND size >= ?2 AND (idx + 1) * size > ?3";
 
 /// The content of one bank, oldest first: what import takes and export gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,11 +231,30 @@ impl Store {
             return Ok(0);
         }
         let gone = tx.execute(
-            "DELETE FROM summaries WHERE bank = ?1 AND size >= ?2 AND (idx + 1) * size > ?3",
+            &format!("DELETE FROM summaries WHERE {FORGOTTEN}"),
             params![bank, block.size() as i64, block.lo() as i64],
         )?;
         tx.commit()?;
         Ok(gone)
+    }
+
+    /// The summaries [`Store::forget`] would drop for `block`, smallest first, then oldest.
+    pub fn forgets(&self, bank: &str, block: Block) -> rusqlite::Result<Vec<Block>> {
+        let mut statement = self.db.prepare(&format!(
+            "SELECT size, idx FROM summaries WHERE {FORGOTTEN} ORDER BY size, idx"
+        ))?;
+        statement
+            .query_map(
+                params![bank, block.size() as i64, block.lo() as i64],
+                |row| summary_block(row.get(0)?, row.get(1)?),
+            )?
+            .collect()
+    }
+
+    /// Every bank's name, in order.
+    pub fn banks(&self) -> rusqlite::Result<Vec<String>> {
+        let mut statement = self.db.prepare("SELECT name FROM banks ORDER BY name")?;
+        statement.query_map([], |row| row.get(0))?.collect()
     }
 
     pub fn is_empty(&self, bank: &str) -> rusqlite::Result<bool> {
@@ -271,9 +305,7 @@ impl Store {
             .prepare("SELECT size, idx, text FROM summaries WHERE bank = ?1 ORDER BY size, idx")?;
         let summaries = statement
             .query_map([bank], |row| {
-                let (size, index): (i64, i64) = (row.get(0)?, row.get(1)?);
-                let block = Block::new(index as u64 * size as u64, size as u64)
-                    .map_err(|error| corrupt(format!("summary {size}/{index}: {error}")))?;
+                let block = summary_block(row.get(0)?, row.get(1)?)?;
                 Ok((block, stored(row.get_ref(2)?.as_str()?)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -408,6 +440,87 @@ impl Reader<'_> {
         Ok(())
     }
 
+    /// Hands every memory and who wrote it to `each`, newest first: every one, or only those
+    /// `source` wrote.
+    pub fn each_written(
+        &self,
+        source: Option<&str>,
+        mut each: impl FnMut(Memory, Written) -> rusqlite::Result<()>,
+    ) -> rusqlite::Result<()> {
+        let mut statement = self.db.prepare(
+            "SELECT id, date, text, at, source FROM memories
+             WHERE bank = ?1 AND seq <= ?2 AND (?3 IS NULL OR source = ?3) ORDER BY id DESC",
+        )?;
+        let mut rows = statement.query(params![self.bank, self.seq_limit(), source])?;
+        while let Some(row) = rows.next()? {
+            let memory = memory(
+                row.get(0)?,
+                row.get_ref(1)?.as_str()?,
+                row.get_ref(2)?.as_str()?,
+            )?;
+            each(memory, written(row, 3)?)?;
+        }
+        Ok(())
+    }
+
+    /// Who wrote each memory, by how many memories each one wrote, most first.
+    pub fn sources(&self) -> rusqlite::Result<Vec<(String, u64)>> {
+        let mut statement = self.db.prepare(
+            "SELECT source, count(*) FROM memories WHERE bank = ?1 AND seq <= ?2
+             GROUP BY source ORDER BY count(*) DESC, source",
+        )?;
+        statement
+            .query_map(params![self.bank, self.seq_limit()], |row| {
+                Ok((row.get(0)?, row.get::<_, i64>(1)? as u64))
+            })?
+            .collect()
+    }
+
+    /// Who wrote the memory or the summary of `span`, and when, if it is written.
+    pub fn written(&self, span: Span) -> rusqlite::Result<Option<Written>> {
+        let found = match span {
+            Span::Memory(id) => self.db.query_row(
+                "SELECT at, source FROM memories WHERE bank = ?1 AND id = ?2 AND seq <= ?3",
+                params![self.bank, id.0 as i64, self.seq_limit()],
+                |row| written(row, 0),
+            ),
+            Span::Block(block) => self.db.query_row(
+                "SELECT at, source FROM summaries
+                 WHERE bank = ?1 AND size = ?2 AND idx = ?3 AND seq <= ?4",
+                params![
+                    self.bank,
+                    block.size() as i64,
+                    block.index() as i64,
+                    self.seq_limit()
+                ],
+                |row| written(row, 0),
+            ),
+        };
+        found.optional()
+    }
+
+    /// The memory or summary written last, by whom and when.
+    pub fn last_written(&self) -> rusqlite::Result<Option<Written>> {
+        self.db
+            .query_row(
+                "SELECT at, source FROM (
+                     SELECT at, source, seq FROM memories WHERE bank = ?1
+                     UNION ALL SELECT at, source, seq FROM summaries WHERE bank = ?1
+                 ) WHERE seq <= ?2 ORDER BY seq DESC LIMIT 1",
+                params![self.bank, self.seq_limit()],
+                |row| written(row, 0),
+            )
+            .optional()
+    }
+
+    pub fn summary_count(&self) -> rusqlite::Result<u64> {
+        self.db.query_row(
+            "SELECT count(*) FROM summaries WHERE bank = ?1 AND seq <= ?2",
+            params![self.bank, self.seq_limit()],
+            |row| Ok(row.get::<_, i64>(0)? as u64),
+        )
+    }
+
     fn seq_limit(&self) -> i64 {
         self.mark.unwrap_or(i64::MAX)
     }
@@ -491,6 +604,18 @@ fn memory(id: i64, date: &str, text: &str) -> rusqlite::Result<Memory> {
             .map_err(|error| corrupt(format!("memory #{id}: {error}")))?,
         text: stored(text)?,
     })
+}
+
+fn written(row: &rusqlite::Row, at: usize) -> rusqlite::Result<Written> {
+    Ok(Written {
+        at: row.get(at)?,
+        source: row.get(at + 1)?,
+    })
+}
+
+fn summary_block(size: i64, index: i64) -> rusqlite::Result<Block> {
+    Block::new(index as u64 * size as u64, size as u64)
+        .map_err(|error| corrupt(format!("summary {size}/{index}: {error}")))
 }
 
 fn stored(text: &str) -> rusqlite::Result<Entry> {
