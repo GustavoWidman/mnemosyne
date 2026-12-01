@@ -8,7 +8,6 @@
       imports = [ self.nixosModules.default ];
       services.mnemosyne = {
         enable = true;
-        # short, so the nap round below gets the blocks the notes' replies handed out
         leaseSeconds = 1;
       };
       environment.systemPackages = [ self.packages.${pkgs.stdenv.hostPlatform.system}.default ];
@@ -64,7 +63,6 @@
 
     with subtest("a nap round writes every summary"):
         machine.sleep(2)
-        # each saved summary's reply hands this agent the next block
         saved, reply = 0, machine.succeed("mnem nap")
         while asked := re.search(r'nap (\d+-\d+) "', reply):
             block = asked.group(1)

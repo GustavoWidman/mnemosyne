@@ -1,5 +1,3 @@
-//! The command agents run to read and write the memory a `mnemosyned` serves.
-
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -66,7 +64,6 @@ enum Command {
     Export { dir: PathBuf },
 }
 
-/// The settings `config.toml` may hold.
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
@@ -93,7 +90,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// Runs one command. `Ok(None)` means it printed its own reply.
 fn run(command: Command) -> Result<Option<Answer>, String> {
     let file = file()?;
     let setting = |name: &str, from_file: Option<String>, default: &str| {
@@ -150,8 +146,6 @@ fn export(client: &Client, dir: &Path) -> Result<Result<Option<Answer>, String>,
     }))
 }
 
-/// What this process was invoked as, so the commands replies name run as typed. A name a
-/// shell would split falls back to `mnem`.
 fn program() -> String {
     std::env::args()
         .next()
@@ -159,7 +153,6 @@ fn program() -> String {
         .unwrap_or_else(|| "mnem".to_owned())
 }
 
-/// `config.toml` under `$XDG_CONFIG_HOME/mnemosyne`, else `~/.config/mnemosyne`.
 fn file() -> Result<File, String> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|dir| !dir.is_empty())

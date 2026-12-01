@@ -30,7 +30,6 @@
           devshell.flakeModule
         ];
 
-        # the server runs on NixOS; agents on any machine reach it with mnem
         flake.nixosModules.default.imports = [
           common
           ./nix/modules/nixos.nix

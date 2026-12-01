@@ -47,7 +47,6 @@ pub struct Note {
     pub request: Uuid,
 }
 
-/// The summary of a block.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Nap {
     pub block: String,

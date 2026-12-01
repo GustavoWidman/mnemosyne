@@ -87,7 +87,6 @@ def pending_fixture(optmem, rng):
     cases = [(0, {}), (1, {}), (2, {}), (3, {}), (37, {}), (100, full(100))]
     cases.append((37, {2: 18, 4: 3, 8: 1}))
     cases.append((64, {2: 32, 4: 16, 8: 8, 16: 3}))
-    # a snapshot older than the store: levels hold more than t needs
     cases.append((40, {2: 30, 4: 12, 8: 2}))
     for _ in range(30):
         t = rng.randint(0, 300)
@@ -99,7 +98,6 @@ def pending_fixture(optmem, rng):
 def paginate_fixture(optmem, rng):
     def case(part_bytes, part_lines, sizes):
         optmem.PART_CHARS, optmem.PART_LINES = part_bytes, part_lines
-        # two-byte characters, so the split counts bytes, not characters
         text = ["é" * (n // 2) + "x" * (n % 2) for n in sizes]
         assert [len(line.encode()) for line in text] == sizes
         parts = optmem.paginate(text)

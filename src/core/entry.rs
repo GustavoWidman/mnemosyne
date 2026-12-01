@@ -6,9 +6,6 @@ pub struct Entry(String);
 
 impl Entry {
     /// Trims `text` and accepts it if it is one non-empty line of at most `max_bytes` bytes.
-    ///
-    /// The limit holds when text is written. Text read back from storage was checked then, so
-    /// a store that loads it passes `usize::MAX` and keeps working after the limit shrinks.
     pub fn new(text: &str, max_bytes: usize) -> Result<Self, EntryError> {
         let text = text.trim_matches(|c: char| c.is_whitespace() || LINE_BREAKS.contains(&c));
         if text.is_empty() {
@@ -43,7 +40,6 @@ const LINE_BREAKS: [char; 10] = [
     '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
 ];
 
-/// How many lines `text` spans, counting `\r\n` as one break.
 fn lines(text: &str) -> usize {
     let mut count = 1;
     let mut chars = text.chars().peekable();
@@ -58,7 +54,6 @@ fn lines(text: &str) -> usize {
     count
 }
 
-/// Why a text is not an entry. Each message says what to change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryError {
     Empty,

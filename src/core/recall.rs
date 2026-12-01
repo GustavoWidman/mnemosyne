@@ -69,7 +69,6 @@ impl Recall {
         }
     }
 
-    /// Considers the next memory of the log.
     pub fn offer(&mut self, memory: &Memory) {
         if !self.pattern.matches(memory) {
             return;

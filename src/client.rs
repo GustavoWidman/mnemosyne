@@ -9,14 +9,11 @@ use uuid::Uuid;
 
 use crate::api::{self, BankName, Dump};
 
-/// How long one request may take; an import gets [`IMPORT_TIMEOUT`].
 const TIMEOUT: Duration = Duration::from_secs(60);
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// How many times a note is sent when no answer comes back.
 const NOTE_ATTEMPTS: u32 = 3;
 
-/// The largest reply read, so a huge export still fits and a runaway one does not.
 const REPLY_BYTES: u64 = 1 << 30;
 
 /// The server's reply: `ok` for 2xx, and the text either way.
@@ -39,7 +36,6 @@ pub struct Client {
 }
 
 impl Client {
-    /// A client of `bank` on the server at `url`, invoked as `program` on the machine `source`.
     pub fn new(url: &str, bank: &BankName, program: &str, source: &str) -> Self {
         let agent = Agent::config_builder()
             .http_status_as_error(false)

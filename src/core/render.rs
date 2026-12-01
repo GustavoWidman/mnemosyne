@@ -6,7 +6,6 @@ use super::{
     Block, Command, Error, Knobs, MemoryId, Refusal, Snapshot, Span, Voice, cover, paginate,
 };
 
-/// Blocks up to this size compress from their raw memories; larger ones from their two halves.
 const FROM_MEMORIES: u64 = 16;
 
 /// Renders every reply a reader sees, from one snapshot, in one voice.
@@ -161,7 +160,6 @@ impl<S: Snapshot> View<'_, S> {
         Ok(lines.join("\n"))
     }
 
-    /// The lines that print `span`: its summary, or its halves' lines when it has none yet.
     fn expand(&self, span: Span, lines: &mut Vec<String>) -> Result<(), S::Error> {
         match span {
             Span::Memory(id) => lines.push(self.snapshot.memory(id)?.to_string()),

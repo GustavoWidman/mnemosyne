@@ -1,5 +1,3 @@
-//! The server's behavior over HTTP, against a real server on a temporary database.
-
 mod common;
 
 use std::collections::BTreeMap;
@@ -11,7 +9,6 @@ use uuid::Uuid;
 
 const DAY: &str = "2026-12-01";
 
-/// The id in a `Saved as #<id>.` reply.
 fn saved_id(reply: &str) -> u64 {
     let id = reply
         .strip_prefix("Saved as #")
@@ -24,15 +21,12 @@ fn note(client: &Client, text: &str) -> String {
     ok(client.note(text, DAY, Uuid::now_v7()).unwrap())
 }
 
-/// Saves every summary the server hands out until none is left.
 fn compress_all(client: &Client) {
     while let Some(block) = prompted(&ok(client.next_nap().unwrap())) {
         ok(client.nap(&block, &format!("summary of {block}")).unwrap());
     }
 }
 
-/// Part `part` of the wake document as of `t` memories, without the compression prompt that
-/// may follow the last part: that one reflects the memory now.
 fn wake(client: &Client, part: usize, t: u64) -> String {
     let text = ok(client.wake(Some(part), Some(t)).unwrap());
     const END: &str = "End of memory.";
@@ -42,7 +36,6 @@ fn wake(client: &Client, part: usize, t: u64) -> String {
     }
 }
 
-/// Every part of the wake document as of `t` memories, following each part to the next.
 fn read_all(client: &Client, t: u64) -> Vec<String> {
     let mut parts = Vec::new();
     for part in 1.. {

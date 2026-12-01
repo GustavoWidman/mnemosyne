@@ -14,14 +14,12 @@ use crate::core::{
 use crate::lease::Leases;
 use crate::store::{Contents, Reader, Stamp, Store};
 
-/// Who asks: how replies phrase commands, and the machine that writes.
 #[derive(Clone, Debug)]
 pub struct Caller {
     pub voice: Voice,
     pub source: String,
 }
 
-/// Why an operation has no reply.
 #[derive(Debug)]
 pub enum Failure {
     /// No bank has the name. Only `create` makes one.
@@ -60,7 +58,6 @@ impl Service {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        // a panic mid-operation dropped its transaction, which rolled back
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -263,7 +260,6 @@ fn view<'a>(reader: &'a Reader<'a>, knobs: &'a Knobs, voice: &'a Voice) -> View<
     }
 }
 
-/// The bank's knobs, or the refusal that names the bank and how to create it.
 fn knobs(store: &Store, bank: &str, voice: &Voice) -> Result<Knobs, Failure> {
     store.knobs(bank)?.ok_or_else(|| {
         Failure::Missing(format!(
@@ -273,7 +269,6 @@ fn knobs(store: &Store, bank: &str, voice: &Voice) -> Result<Knobs, Failure> {
     })
 }
 
-/// Leases the first compression that can be saved now and no other agent holds.
 fn offer(store: &Store, leases: &mut Leases, bank: &str) -> rusqlite::Result<Option<Block>> {
     Ok(leases.take(bank, &ready(&store.read(bank))?, Instant::now()))
 }
@@ -311,7 +306,6 @@ fn refused_block(refusal: Refusal) -> Block {
     }
 }
 
-/// Parses an import into what the store keeps, naming the first entry that does not parse.
 fn contents(dump: &Dump) -> Result<Contents, String> {
     let mut knobs = Knobs::default();
     for knob in Knob::ALL {
@@ -319,7 +313,6 @@ fn contents(dump: &Dump) -> Result<Contents, String> {
             .set(knob, &dump.knobs.get(knob).to_string())
             .map_err(|error| error.to_string())?;
     }
-    // text written to the old memory passed its limit then; a lower limit now does not undo it
     let stored = |text: &str| Entry::new(text, usize::MAX);
     let memories = dump
         .memories

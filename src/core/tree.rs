@@ -43,8 +43,6 @@ pub fn cover(t: u64, budget: usize) -> Vec<Span> {
         .collect()
 }
 
-/// Tiles `[0, t)` with aligned power-of-two runs, in order, keeping a run whole when it lies
-/// inside `[0, t)` and its size is at most `alpha` times its age `t - lo`.
 fn tile(t: u64, alpha: f64, mut emit: impl FnMut(u64, u64)) {
     let mut stack = vec![(0, t.next_power_of_two())];
     while let Some((lo, size)) = stack.pop() {
@@ -61,7 +59,6 @@ fn tile(t: u64, alpha: f64, mut emit: impl FnMut(u64, u64)) {
     }
 }
 
-/// The block sizes that fit in `t` memories: 2, 4, 8, ... up to `t`.
 pub(super) fn sizes(t: u64) -> impl Iterator<Item = u64> {
     std::iter::successors(Some(2u64), |size| size.checked_mul(2)).take_while(move |&size| size <= t)
 }
@@ -78,7 +75,6 @@ pub fn pending(t: u64, level_len: impl Fn(u64) -> u64) -> impl Iterator<Item = B
     })
 }
 
-/// How many blocks [`pending`] yields, without listing them.
 pub fn pending_count(t: u64, level_len: impl Fn(u64) -> u64) -> u64 {
     sizes(t)
         .map(|size| (t / size).saturating_sub(level_len(size)))

@@ -12,13 +12,14 @@ pub enum Voice {
 /// A follow-up a reply names. CLI subcommands and MCP tools carry these names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Create the memory.
     Init,
     /// Read the memory from the start, at its current length.
     Wake,
     /// Read part `part` of the wake document as of `t` memories.
-    WakePart { part: usize, t: u64 },
-    /// Save a new memory.
+    WakePart {
+        part: usize,
+        t: u64,
+    },
     Note,
     /// Get the prompt for the next block to compress.
     NextNap,
@@ -26,7 +27,6 @@ pub enum Command {
     Nap(Block),
     /// Open a block into its two halves.
     Zoom(Block),
-    /// Search every memory.
     Recall,
 }
 
@@ -34,7 +34,6 @@ const LINE: &str = "<one line>";
 const PATTERN: &str = "<pattern>";
 
 impl Voice {
-    /// The exact text that runs `command`.
     pub fn say(&self, command: Command) -> String {
         match self {
             Self::Cli { program } => {

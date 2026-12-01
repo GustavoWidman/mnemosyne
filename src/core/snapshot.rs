@@ -10,20 +10,17 @@ use super::{Block, Date, Entry, Error, Memory, MemoryId, Refusal, pending, pendi
 pub trait Snapshot {
     type Error;
 
-    /// How many memories the log holds.
     fn memory_count(&self) -> Result<u64, Self::Error>;
 
     /// The memory with this id. Callers ask only for ids below `memory_count`.
     fn memory(&self, id: MemoryId) -> Result<Memory, Self::Error>;
 
-    /// The summary of `block`, if one was saved.
     fn summary(&self, block: Block) -> Result<Option<Entry>, Self::Error>;
 
     /// How many summaries of blocks of `size` exist. They are always blocks `0..n` of that size.
     fn level_len(&self, size: u64) -> Result<u64, Self::Error>;
 }
 
-/// The level lengths of every block size within the first `t` memories, by size.
 fn levels<S: Snapshot>(snapshot: &S, t: u64) -> Result<impl Fn(u64) -> u64, S::Error> {
     let lens = sizes(t)
         .map(|size| snapshot.level_len(size))
@@ -54,7 +51,6 @@ pub fn ready<S: Snapshot>(snapshot: &S) -> Result<Vec<Block>, S::Error> {
         .collect())
 }
 
-/// How many blocks have no summary yet.
 pub(super) fn waiting<S: Snapshot>(snapshot: &S) -> Result<u64, S::Error> {
     let len = snapshot.memory_count()?;
     Ok(pending_count(len, levels(snapshot, len)?))
@@ -62,8 +58,6 @@ pub(super) fn waiting<S: Snapshot>(snapshot: &S) -> Result<u64, S::Error> {
 
 /// Accepts a summary of `block` only where it keeps the tree whole: every memory in the block
 /// exists, the blocks before it at its size have summaries, and so do its halves.
-///
-/// A store calls this inside the transaction that saves the summary.
 pub fn admit<S: Snapshot>(snapshot: &S, block: Block) -> Result<(), Error<S::Error>> {
     let len = snapshot.memory_count().map_err(Error::Store)?;
     if block.end() > len {
@@ -85,7 +79,6 @@ pub fn admit<S: Snapshot>(snapshot: &S, block: Block) -> Result<(), Error<S::Err
 #[derive(Clone, Debug, Default)]
 pub struct InMemory {
     memories: Vec<Memory>,
-    /// Summaries by level: `levels[k]` holds blocks of size `2^(k+1)`, densely from index 0.
     levels: Vec<Vec<Entry>>,
 }
 
@@ -94,7 +87,6 @@ impl InMemory {
         Self::default()
     }
 
-    /// Appends a memory and returns its id.
     pub fn note(&mut self, date: Date, text: Entry) -> MemoryId {
         let id = MemoryId(self.memories.len() as u64);
         self.memories.push(Memory { id, date, text });

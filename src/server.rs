@@ -17,11 +17,8 @@ use crate::api::{self, BankName, Dump, WakeQuery};
 use crate::core::Voice;
 use crate::service::{Caller, Failure, Service};
 
-/// The largest import body. An OptMem log of a million memories is about 300 MB of records,
-/// and far less as JSON without the padding.
 const IMPORT_BYTES: usize = 512 << 20;
 
-/// The longest program name or source a client may send.
 const HEADER_BYTES: usize = 256;
 
 pub fn router(service: Arc<Service>) -> Router {
@@ -58,8 +55,6 @@ pub async fn serve(
 
 type Shared = State<Arc<Service>>;
 
-/// The caller, from the request headers. A missing or oversized header falls back to `mnem`
-/// and `unknown`.
 struct Asker(Caller);
 
 impl<S: Send + Sync> FromRequestParts<S> for Asker {
@@ -84,7 +79,6 @@ impl<S: Send + Sync> FromRequestParts<S> for Asker {
     }
 }
 
-/// Runs `op` on a blocking thread, since every operation waits on SQLite.
 async fn blocking<T: Send + 'static>(
     service: Arc<Service>,
     bank: String,

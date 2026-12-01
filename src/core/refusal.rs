@@ -55,7 +55,6 @@ impl Refusal {
     }
 }
 
-/// Why a read or a write did not produce its reply: the memory refused, or the store failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error<E> {
     Refused(Refusal),
@@ -68,7 +67,6 @@ impl<E> From<Refusal> for Error<E> {
     }
 }
 
-/// `n` and the word for that many, like `1 memory` or `3 memories`.
 pub fn plural(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }

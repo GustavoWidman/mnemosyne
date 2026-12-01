@@ -22,17 +22,14 @@ impl Block {
         Ok(Self { lo, size })
     }
 
-    /// The first memory in the block.
     pub fn lo(self) -> u64 {
         self.lo
     }
 
-    /// How many memories the block spans.
     pub fn size(self) -> u64 {
         self.size
     }
 
-    /// One past the last memory in the block.
     pub fn end(self) -> u64 {
         self.lo + self.size
     }
@@ -42,7 +39,6 @@ impl Block {
         self.lo / self.size
     }
 
-    /// The two spans this block compresses.
     pub fn halves(self) -> [Span; 2] {
         let half = self.size / 2;
         [Span::new(self.lo, half), Span::new(self.lo + half, half)]
@@ -77,9 +73,7 @@ impl FromStr for Block {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockError {
-    /// Not two numbers joined by a dash.
     Malformed,
-    /// A range, but not an aligned power-of-two one of at least two memories.
     NotABlock,
 }
 
@@ -105,7 +99,6 @@ pub enum Span {
 }
 
 impl Span {
-    /// The span of `size` memories from `lo`. Callers pass an aligned power of two.
     pub(super) fn new(lo: u64, size: u64) -> Self {
         if size == 1 {
             Self::Memory(MemoryId(lo))
