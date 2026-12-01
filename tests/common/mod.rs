@@ -1,6 +1,3 @@
-//! A real `mnemosyned` on an ephemeral port over a temporary database, for one test.
-
-// each test crate uses part of this module
 #![allow(dead_code)]
 
 use std::sync::Arc;
@@ -20,7 +17,6 @@ pub struct Server {
 }
 
 impl Server {
-    /// Starts a server that hands each compression to one agent for `lease`.
     pub fn start(lease: Duration) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let service = Arc::new(Service::open(&dir.path().join("memory.sqlite"), lease).unwrap());
@@ -46,7 +42,6 @@ impl Server {
         }
     }
 
-    /// A client of `bank`, as the program `mnem` on the machine `source`.
     pub fn client(&self, bank: &str, source: &str) -> Client {
         Client::new(&self.url, &bank.parse().unwrap(), "mnem", source)
     }
@@ -59,13 +54,11 @@ impl Drop for Server {
     }
 }
 
-/// The reply text of a 2xx answer; any other status fails the test.
 pub fn ok(answer: Answer) -> String {
     assert!(answer.ok, "{}: {}", answer.status, answer.body);
     answer.body
 }
 
-/// The block a reply asks to compress, from its `Save it: mnem nap <block> ...` line.
 pub fn prompted(reply: &str) -> Option<String> {
     let line = reply
         .lines()

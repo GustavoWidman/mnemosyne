@@ -32,7 +32,6 @@ impl Leases {
         Some(block)
     }
 
-    /// Ends the lease on a block whose summary was saved.
     pub fn release(&mut self, bank: &str, block: Block) {
         self.until.remove(&(bank.to_owned(), block));
     }

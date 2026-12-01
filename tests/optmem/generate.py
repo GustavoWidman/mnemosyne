@@ -23,7 +23,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 MEMORIES = 200
-# small parts, so the 96-line document needs several
 PART_CHARS = 8000
 CONFIG = (
     "# The knobs of the mnemosyne memory this was exported from.\n"

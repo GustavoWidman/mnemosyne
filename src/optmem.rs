@@ -179,7 +179,6 @@ pub fn write(dir: &Path, dump: &Dump) -> Result<(), String> {
     fs::write(dir.join("config"), config).map_err(fail)
 }
 
-/// Appends `line` padded with spaces to `width` bytes, the last of them a newline.
 fn pad(out: &mut Vec<u8>, line: &str, width: usize) -> Result<(), String> {
     if line.len() >= width {
         return Err(format!(

@@ -11,7 +11,6 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use crate::core::{Block, Date, Entry, Error, Knobs, Memory, MemoryId, Refusal, Snapshot, admit};
 
-/// The layout this code reads and writes, kept in `PRAGMA user_version`.
 const SCHEMA_VERSION: i64 = 1;
 
 const SCHEMA: &str = "
@@ -137,7 +136,6 @@ impl Store {
         set_knobs(&self.db, bank, knobs)
     }
 
-    /// Reads the bank as it is now.
     pub fn read<'a>(&'a self, bank: &'a str) -> Reader<'a> {
         Reader {
             db: &self.db,
@@ -227,7 +225,6 @@ impl Store {
         Ok(gone)
     }
 
-    /// Whether the bank holds no memory and no summary.
     pub fn is_empty(&self, bank: &str) -> rusqlite::Result<bool> {
         self.db.query_row(
             "SELECT NOT EXISTS (SELECT 1 FROM memories WHERE bank = ?1)
@@ -265,7 +262,6 @@ impl Store {
         tx.commit().map_err(Error::Store)
     }
 
-    /// Everything the bank holds.
     pub fn export(&self, bank: &str, knobs: Knobs) -> rusqlite::Result<Contents> {
         let mut memories = Vec::new();
         self.read(bank).each_memory(|memory| {
@@ -311,7 +307,6 @@ fn set_knobs(db: &Connection, bank: &str, knobs: &Knobs) -> rusqlite::Result<()>
     Ok(())
 }
 
-/// The bank's next `seq`.
 fn next_seq(db: &Connection, bank: &str) -> rusqlite::Result<i64> {
     db.query_row(
         "UPDATE banks SET seq = seq + 1 WHERE name = ?1 RETURNING seq",
@@ -320,7 +315,6 @@ fn next_seq(db: &Connection, bank: &str) -> rusqlite::Result<i64> {
     )
 }
 
-/// Appends a memory with the next id. Callers hold the write transaction.
 fn append(
     db: &Connection,
     bank: &str,
@@ -353,7 +347,6 @@ fn append(
     Ok(MemoryId(id))
 }
 
-/// Saves a summary [`admit`] accepts. Callers hold the write transaction.
 fn summarize(
     db: &Connection,
     bank: &str,
@@ -477,9 +470,6 @@ fn memory(id: i64, date: &str, text: &str) -> rusqlite::Result<Memory> {
     })
 }
 
-/// Text read back from the database. It passed the byte limit when written, and keeps
-/// reading after the limit shrinks. A row that fails this was edited by hand, and reads as a
-/// store failure.
 fn stored(text: &str) -> rusqlite::Result<Entry> {
     Entry::new(text, usize::MAX).map_err(|error| corrupt(error.to_string()))
 }

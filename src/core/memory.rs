@@ -93,7 +93,6 @@ impl fmt::Display for DateError {
 
 impl std::error::Error for DateError {}
 
-/// One line of the log. Its display is the line every reply prints for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Memory {
     pub id: MemoryId,

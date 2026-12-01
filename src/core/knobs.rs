@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{Entry, EntryError};
 
-/// The sizes one memory works with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Knobs {
     /// How many lines the wake document aims for.
@@ -15,7 +14,6 @@ pub struct Knobs {
     pub entry_bytes: usize,
     /// The most bytes one printed part holds, counting a newline per line.
     pub part_bytes: usize,
-    /// The most lines one printed part holds.
     pub part_lines: usize,
 }
 
@@ -30,7 +28,6 @@ impl Default for Knobs {
     }
 }
 
-/// One of the [`Knobs`], by the name a setting gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Knob {
     WakeLines,
@@ -69,7 +66,6 @@ impl Knob {
         }
     }
 
-    /// The largest value the knob takes.
     fn max(self) -> usize {
         match self {
             Self::EntryBytes => MAX_ENTRY_BYTES,
@@ -91,7 +87,6 @@ impl FromStr for Knob {
 }
 
 impl Knobs {
-    /// Parses text written now, against this memory's byte limit.
     pub fn entry(&self, text: &str) -> Result<Entry, EntryError> {
         Entry::new(text, self.entry_bytes)
     }
@@ -138,7 +133,6 @@ impl Knobs {
         self.set(knob, &value)
     }
 
-    /// Every knob with its value, one per line, noting the default where it differs.
     pub fn show(&self) -> String {
         let defaults = Knobs::default();
         let mut out = String::new();
@@ -155,7 +149,6 @@ impl Knobs {
     }
 }
 
-/// Why a setting was turned down. Each message says what to write instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KnobError {
     Shape(String),

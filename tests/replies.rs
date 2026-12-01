@@ -21,7 +21,6 @@ fn entry(text: &str) -> Entry {
     Entry::new(text, 280).unwrap()
 }
 
-/// `len` memories; memory `i` reads `memory i`, padded with dots to `bytes` when longer.
 fn memories(len: u64, bytes: usize) -> InMemory {
     let mut memory = InMemory::new();
     for _ in 0..len {
@@ -42,8 +41,6 @@ fn next_id(memory: &InMemory) -> u64 {
     memory.memory_count().unwrap()
 }
 
-/// Saves every summary that can be built from the first `upto` memories, each reading
-/// `summary of <block>`, padded with dots to `bytes` when longer.
 fn summarize(memory: &mut InMemory, upto: u64, bytes: usize) {
     while let Some(next) = next_nap(memory).unwrap() {
         if next.end() > upto {
@@ -62,7 +59,6 @@ fn view<'a>(memory: &'a InMemory, knobs: &'a Knobs, voice: &'a Voice) -> View<'a
     }
 }
 
-/// No compression prompt after the last part.
 fn nothing() -> Result<Option<String>, std::convert::Infallible> {
     Ok(None)
 }
@@ -158,7 +154,6 @@ fn wake_with_summaries_prints_one_line_per_cover_span() {
     assert_eq!(lines, 96);
 }
 
-/// The body lines of every part of the wake document at `t`, following each footer.
 fn read_all(memory: &InMemory, knobs: &Knobs, voice: &Voice, t: u64) -> Vec<String> {
     let view = view(memory, knobs, voice);
     let mut parts = Vec::new();
@@ -178,7 +173,6 @@ fn read_all(memory: &InMemory, knobs: &Knobs, voice: &Voice, t: u64) -> Vec<Stri
 #[test]
 fn parts_at_a_fixed_t_stay_the_same_as_memories_arrive() {
     let knobs = Knobs::default();
-    // 270-byte lines make the 96-line document need two parts
     let mut memory = memories(300, 270);
     summarize(&mut memory, 300, 270);
     let before = read_all(&memory, &knobs, &cli(), 300);
@@ -435,7 +429,6 @@ fn recall_matches_the_memory_line_ignoring_case() {
 #[test]
 fn recall_keeps_the_newest_matches_that_fit_one_part() {
     let memory = memories(12, 0);
-    // a line is 22 to 24 bytes and a newline, so three fit in 75
     let knobs = Knobs {
         part_bytes: 75,
         ..Knobs::default()

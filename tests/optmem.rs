@@ -16,7 +16,6 @@ struct Mnem<'a> {
 }
 
 impl Mnem<'_> {
-    /// Runs `mnem` with `args`: its exit status and its stdout, or its stderr on failure.
     fn run(&self, args: &[&str]) -> (bool, String) {
         let out = Command::new(env!("CARGO_BIN_EXE_mnem"))
             .args(args)
@@ -45,7 +44,6 @@ fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/optmem")
 }
 
-/// Every file under `dir`, by its path inside it.
 fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut out = BTreeMap::new();
     let mut pending = vec![dir.to_path_buf()];
