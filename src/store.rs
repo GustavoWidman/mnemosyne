@@ -490,7 +490,7 @@ fn memory(id: i64, date: &str, text: &str) -> rusqlite::Result<Memory> {
 }
 
 fn stored(text: &str) -> rusqlite::Result<Entry> {
-    Entry::new(text, usize::MAX).map_err(|error| corrupt(error.to_string()))
+    Entry::stored(text).map_err(|error| corrupt(error.to_string()))
 }
 
 fn corrupt(what: String) -> rusqlite::Error {

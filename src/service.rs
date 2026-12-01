@@ -318,14 +318,13 @@ fn contents(dump: &Dump) -> Result<Contents, String> {
             .set(knob, &dump.knobs.get(knob).to_string())
             .map_err(|error| error.to_string())?;
     }
-    let stored = |text: &str| Entry::new(text, usize::MAX);
     let memories = dump
         .memories
         .iter()
         .enumerate()
         .map(|(id, memory)| {
             let date = memory.date.parse::<Date>().map_err(|e| e.to_string());
-            let text = stored(&memory.text).map_err(|e| e.to_string());
+            let text = Entry::stored(&memory.text).map_err(|e| e.to_string());
             Ok((date?, text?)).map_err(|error: String| format!("Memory #{id}: {error}"))
         })
         .collect::<Result<_, String>>()?;
@@ -334,7 +333,7 @@ fn contents(dump: &Dump) -> Result<Contents, String> {
         .iter()
         .map(|summary| {
             let block = summary.block.parse::<Block>().map_err(|e| e.to_string());
-            let text = stored(&summary.text).map_err(|e| e.to_string());
+            let text = Entry::stored(&summary.text).map_err(|e| e.to_string());
             Ok((block?, text?))
                 .map_err(|error: String| format!("Summary {}: {error}", summary.block))
         })
