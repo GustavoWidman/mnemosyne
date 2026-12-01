@@ -4,5 +4,9 @@
 //! the command agents run against it. [`core`] holds the memory model and every reply's text,
 //! with no IO.
 
+pub mod api;
 pub mod core;
+mod lease;
+pub mod server;
+pub mod service;
 pub mod store;
