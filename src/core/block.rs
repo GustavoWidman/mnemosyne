@@ -39,9 +39,13 @@ impl Block {
         self.lo / self.size
     }
 
+    /// The two halves of an aligned block are aligned, so they are built here unchecked.
     pub fn halves(self) -> [Span; 2] {
-        let half = self.size / 2;
-        [Span::new(self.lo, half), Span::new(self.lo + half, half)]
+        let size = self.size / 2;
+        [self.lo, self.lo + size].map(|lo| match size {
+            1 => Span::Memory(MemoryId(lo)),
+            _ => Span::Block(Self { lo, size }),
+        })
     }
 }
 
@@ -99,11 +103,12 @@ pub enum Span {
 }
 
 impl Span {
-    pub(super) fn new(lo: u64, size: u64) -> Self {
-        if size == 1 {
-            Self::Memory(MemoryId(lo))
-        } else {
-            Self::Block(Block { lo, size })
+    /// The span `[lo, lo + size)`: a single memory when `size` is 1, otherwise a block, if it
+    /// is one.
+    pub(super) fn new(lo: u64, size: u64) -> Result<Self, BlockError> {
+        match size {
+            1 => Ok(Self::Memory(MemoryId(lo))),
+            _ => Block::new(lo, size).map(Self::Block),
         }
     }
 
