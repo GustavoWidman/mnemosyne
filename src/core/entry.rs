@@ -24,6 +24,13 @@ impl Entry {
         Ok(Self(text.to_owned()))
     }
 
+    /// Text a memory already holds: read from this store, or from a dump of one. The byte limit
+    /// was checked when it was written and may have gone down since, so only the shape is
+    /// checked again, and text saved under the old limit still loads.
+    pub fn stored(text: &str) -> Result<Self, EntryError> {
+        Self::new(text, usize::MAX)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

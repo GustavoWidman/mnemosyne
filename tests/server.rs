@@ -239,3 +239,21 @@ fn an_entry_over_the_byte_limit_refuses_with_the_limit() {
     let dump = client.export().unwrap().unwrap();
     assert!(dump.memories.is_empty(), "nothing was saved");
 }
+
+#[test]
+fn a_lower_byte_limit_leaves_saved_text_readable() {
+    let server = Server::start(Duration::ZERO);
+    let client = server.client("bank", "x");
+    ok(client.init().unwrap());
+    let long = "x".repeat(200);
+    note(&client, &long);
+    note(&client, "short");
+    ok(client.nap("0-1", &"y".repeat(200)).unwrap());
+
+    ok(client.config(&["entry_bytes=100".to_owned()]).unwrap());
+    let wake = ok(client.wake(None, None).unwrap());
+    assert!(wake.contains(&long), "{wake}");
+    assert!(ok(client.zoom("0-3").unwrap()).contains(&"y".repeat(200)));
+    let dump = client.export().unwrap().unwrap();
+    assert_eq!(dump.memories[0].text, long);
+}
