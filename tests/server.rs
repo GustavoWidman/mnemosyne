@@ -63,11 +63,11 @@ fn memory_lines(text: &str) -> Vec<&str> {
 #[test]
 fn parallel_notes_get_dense_ids_and_a_retry_writes_nothing() {
     let server = Server::start(Duration::ZERO);
-    ok(server.client("shared", "setup").init().unwrap());
+    ok(server.client("shared").init().unwrap());
 
     let agents: Vec<_> = (0..8)
         .map(|agent| {
-            let client = server.client("shared", &format!("agent-{agent}"));
+            let client = server.client("shared");
             std::thread::spawn(move || {
                 (0..125)
                     .map(|n| {
@@ -94,7 +94,7 @@ fn parallel_notes_get_dense_ids_and_a_retry_writes_nothing() {
         texts.keys().copied().collect::<Vec<_>>(),
         (0..1000).collect::<Vec<u64>>()
     );
-    let dump = server.client("shared", "reader").export().unwrap().unwrap();
+    let dump = server.client("shared").export().unwrap().unwrap();
     let stored: Vec<&str> = dump.memories.iter().map(|m| m.text.as_str()).collect();
     let replied: Vec<&str> = texts.values().map(String::as_str).collect();
     assert_eq!(stored, replied, "memory #i holds the text its reply named");
@@ -104,7 +104,7 @@ fn parallel_notes_get_dense_ids_and_a_retry_writes_nothing() {
 fn a_compression_goes_to_one_agent_until_its_lease_runs_out() {
     let lease = Duration::from_millis(300);
     let server = Server::start(lease);
-    let (a, b) = (server.client("bank", "a"), server.client("bank", "b"));
+    let (a, b) = (server.client("bank"), server.client("bank"));
     ok(a.init().unwrap());
 
     assert_eq!(prompted(&note(&a, "first")), None);
@@ -125,7 +125,7 @@ fn a_compression_goes_to_one_agent_until_its_lease_runs_out() {
 #[test]
 fn every_part_of_a_document_reads_what_its_first_part_read() {
     let server = Server::start(Duration::ZERO);
-    let client = server.client("bank", "reader");
+    let client = server.client("bank");
     ok(client.init().unwrap());
     let settings = ["wake_lines=8".to_owned(), "part_lines=3".to_owned()];
     ok(client.config(&settings).unwrap());
@@ -164,7 +164,7 @@ fn every_part_of_a_document_reads_what_its_first_part_read() {
 #[test]
 fn wake_reads_a_summary_saved_after_the_newest_memory() {
     let server = Server::start(Duration::ZERO);
-    let client = server.client("bank", "reader");
+    let client = server.client("bank");
     ok(client.init().unwrap());
     ok(client.config(&["wake_lines=2".to_owned()]).unwrap());
     for n in 0..4 {
@@ -186,7 +186,7 @@ fn wake_reads_a_summary_saved_after_the_newest_memory() {
 #[test]
 fn a_wake_at_a_mark_the_memory_has_not_reached_says_to_start_over() {
     let server = Server::start(Duration::ZERO);
-    let client = server.client("bank", "reader");
+    let client = server.client("bank");
     ok(client.init().unwrap());
     for n in 0..3 {
         note(&client, &format!("memory {n}"));
@@ -205,7 +205,7 @@ fn a_wake_at_a_mark_the_memory_has_not_reached_says_to_start_over() {
 #[test]
 fn a_missing_bank_refuses_and_stays_missing_until_init() {
     let server = Server::start(Duration::ZERO);
-    let client = server.client("typo", "x");
+    let client = server.client("typo");
 
     let refused = client.note("hello", DAY, Uuid::now_v7()).unwrap();
     assert_eq!(refused.status, 404);
@@ -224,7 +224,7 @@ fn a_missing_bank_refuses_and_stays_missing_until_init() {
 #[test]
 fn an_entry_over_the_byte_limit_refuses_with_the_limit() {
     let server = Server::start(Duration::ZERO);
-    let client = server.client("bank", "x");
+    let client = server.client("bank");
     ok(client.init().unwrap());
 
     let refused = client.note(&"x".repeat(281), DAY, Uuid::now_v7()).unwrap();
@@ -243,7 +243,7 @@ fn an_entry_over_the_byte_limit_refuses_with_the_limit() {
 #[test]
 fn a_lower_byte_limit_leaves_saved_text_readable() {
     let server = Server::start(Duration::ZERO);
-    let client = server.client("bank", "x");
+    let client = server.client("bank");
     ok(client.init().unwrap());
     let long = "x".repeat(200);
     note(&client, &long);

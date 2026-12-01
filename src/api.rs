@@ -18,9 +18,14 @@
 //! | POST   | `…/config`              | [`Config`] | the knobs after the settings          |
 //! | POST   | `…/import`              | [`Dump`]   | how much was imported                 |
 //! | GET    | `…/export`              |            | a [`Dump`] as JSON                    |
+//! | POST   | `/auth/login`           | [`Login`]  | a session cookie                      |
+//! | POST   | `/auth/logout`          |            | the session ended                     |
 //!
-//! `GET /healthz` answers `ok`. Two request headers say who asks: [`PROGRAM`], what the
-//! client was invoked as, so replies name commands that run; and [`SOURCE`], the machine.
+//! `GET /healthz` answers `ok`. Wake, zoom, recall and reading the config are reads; every
+//! other bank route is a write, nap and export included, and the server's access mode says
+//! who may do which. A caller proves who it is with `Authorization: Bearer <token>` or the
+//! session cookie `/auth/login` sets, and the server records who wrote what by that. The
+//! [`PROGRAM`] header says what the client was invoked as, so replies name commands that run.
 //!
 //! A wake that ends the document, a nap without arguments, a note and a saved summary may hand
 //! out a compression. Each block is handed to one caller at a time, for a while.
@@ -35,8 +40,6 @@ use crate::core::Knobs;
 
 /// What the client was invoked as. Replies start every command they name with it.
 pub const PROGRAM: &str = "mnemosyne-program";
-/// The machine the client runs on, kept with every memory and summary it writes.
-pub const SOURCE: &str = "mnemosyne-source";
 
 /// A new memory. A retry with the same `request` returns the first one's id and writes nothing.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -45,6 +48,12 @@ pub struct Note {
     /// The client's local date, `YYYY-MM-DD`.
     pub date: String,
     pub request: Uuid,
+}
+
+/// Signing in with the server's password.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Login {
+    pub password: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

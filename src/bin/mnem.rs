@@ -103,8 +103,7 @@ fn run(command: Command) -> Result<Option<Answer>, String> {
     let bank: BankName = setting("MNEMOSYNE_BANK", file.bank, DEFAULT_BANK)
         .parse()
         .map_err(|error| format!("MNEMOSYNE_BANK: {error}"))?;
-    let source = gethostname::gethostname().to_string_lossy().into_owned();
-    let client = Client::new(&url, &bank, &program(), &source);
+    let client = Client::new(&url, &bank, &program(), None);
     let unreachable =
         |Unreachable(error)| format!("cannot reach the memory server at {url}: {error}");
 
