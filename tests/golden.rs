@@ -63,7 +63,11 @@ fn pending_matches_optmem() {
         let actual: Vec<Block> = pending(t, level_len).collect();
         assert_eq!(actual, expected, "pending at {state}");
         let count: u64 = count.trim().parse().unwrap();
-        assert_eq!(pending_count(t, level_len), count, "pending_count at {state}");
+        assert_eq!(
+            pending_count(t, level_len),
+            count,
+            "pending_count at {state}"
+        );
     }
 }
 
