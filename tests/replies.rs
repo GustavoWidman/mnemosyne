@@ -429,3 +429,11 @@ fn the_instructions_name_each_command_in_the_voice_they_are_read_in() {
         assert!(text.contains("Subagents never"), "{text}");
     }
 }
+
+#[test]
+fn a_command_no_tool_serves_reads_as_the_mnem_command_in_either_voice() {
+    use mnemosyne::core::Command;
+    assert_eq!(Voice::Mcp.say(Command::Init), "mnem init");
+    assert_eq!(Voice::Mcp.say(Command::Instructions), "mnem instructions");
+    assert_eq!(cli().say(Command::Instructions), "mnem instructions");
+}
