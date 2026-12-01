@@ -21,6 +21,8 @@ impl Mnem<'_> {
             .args(args)
             .env("MNEMOSYNE_URL", &self.server.url)
             .env("MNEMOSYNE_BANK", "imported")
+            .env("MNEMOSYNE_TOKEN", &self.server.token)
+            .env_remove("MNEMOSYNE_TOKEN_FILE")
             .env("HOME", &self.home)
             .env_remove("XDG_CONFIG_HOME")
             .output()

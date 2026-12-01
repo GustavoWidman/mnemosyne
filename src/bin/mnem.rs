@@ -16,7 +16,8 @@ const DEFAULT_BANK: &str = "default";
 ///
 /// The server is MNEMOSYNE_URL (default http://127.0.0.1:45732) and the memory is
 /// MNEMOSYNE_BANK (default `default`). Either can also be set as `url` or `bank` in
-/// ~/.config/mnemosyne/config.toml; the environment wins.
+/// ~/.config/mnemosyne/config.toml; the environment wins. A server that asks for a token gets
+/// MNEMOSYNE_TOKEN, or the contents of MNEMOSYNE_TOKEN_FILE or of the file's `token_file`.
 #[derive(Parser)]
 #[command(name = "mnem", version)]
 struct Cli {
@@ -69,6 +70,7 @@ enum Command {
 struct File {
     url: Option<String>,
     bank: Option<String>,
+    token_file: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -103,7 +105,8 @@ fn run(command: Command) -> Result<Option<Answer>, String> {
     let bank: BankName = setting("MNEMOSYNE_BANK", file.bank, DEFAULT_BANK)
         .parse()
         .map_err(|error| format!("MNEMOSYNE_BANK: {error}"))?;
-    let client = Client::new(&url, &bank, &program(), None);
+    let token = token(file.token_file)?;
+    let client = Client::new(&url, &bank, &program(), token.as_deref());
     let unreachable =
         |Unreachable(error)| format!("cannot reach the memory server at {url}: {error}");
 
@@ -152,6 +155,25 @@ fn program() -> String {
         .unwrap_or_else(|| "mnem".to_owned())
 }
 
+/// MNEMOSYNE_TOKEN, else the file MNEMOSYNE_TOKEN_FILE names, else the one `token_file` names.
+fn token(from_file: Option<PathBuf>) -> Result<Option<String>, String> {
+    let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    if let Some(token) = set("MNEMOSYNE_TOKEN") {
+        let token = token
+            .into_string()
+            .map_err(|_| "MNEMOSYNE_TOKEN is not UTF-8")?;
+        return Ok(Some(token.trim().to_owned()));
+    }
+    let Some(path) = set("MNEMOSYNE_TOKEN_FILE").map(PathBuf::from).or(from_file) else {
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    match text.trim() {
+        "" => Err(format!("{} holds no token", path.display())),
+        token => Ok(Some(token.to_owned())),
+    }
+}
+
 fn file() -> Result<File, String> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|dir| !dir.is_empty())
@@ -161,7 +183,13 @@ fn file() -> Result<File, String> {
         return Ok(File::default());
     };
     match std::fs::read_to_string(&path) {
-        Ok(text) => toml::from_str(&text).map_err(|error| format!("{}: {error}", path.display())),
+        Ok(text) => {
+            let mut file: File =
+                toml::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+            let dir = path.parent().unwrap_or(Path::new("."));
+            file.token_file = file.token_file.map(|token| dir.join(token));
+            Ok(file)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(File::default()),
         Err(error) => Err(format!("{}: {error}", path.display())),
     }
