@@ -7,6 +7,7 @@
 pub mod api;
 pub mod core;
 mod lease;
+pub mod optmem;
 pub mod server;
 pub mod service;
 pub mod store;
