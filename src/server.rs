@@ -7,17 +7,21 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRef, FromRequestParts, Path, Query, State};
+use axum::extract::{
+    ConnectInfo, DefaultBodyLimit, FromRef, FromRequestParts, Path, Query, Request, State,
+};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{any_service, get, post, put};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
 use crate::api::{self, BankName, Dump, WakeQuery};
 use crate::auth::{self, Denied, Gate, Op, Principal, SignIn};
 use crate::core::{Part, Voice};
+use crate::mcp::{self, Visit};
 use crate::service::{Caller, Failure, Service};
 
 const IMPORT_BYTES: usize = 512 << 20;
@@ -37,6 +41,8 @@ impl FromRef<App> for Arc<Service> {
 }
 
 pub fn router(service: Arc<Service>, gate: Arc<Gate>) -> Router {
+    let app = App { service, gate };
+    let mcp = mcp::service(Arc::clone(&app.service));
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/auth/login", post(login))
@@ -55,7 +61,11 @@ pub fn router(service: Arc<Service>, gate: Arc<Gate>) -> Router {
             post(import).layer(DefaultBodyLimit::max(IMPORT_BYTES)),
         )
         .route("/v1/banks/{bank}/export", get(export))
-        .with_state(App { service, gate })
+        .route(
+            "/mcp/{bank}",
+            any_service(mcp).layer(middleware::from_fn_with_state(app.clone(), visit)),
+        )
+        .with_state(app)
 }
 
 /// Serves `service` on every one of `listeners` until `shutdown` resolves, then lets requests
@@ -115,14 +125,48 @@ impl FromRequestParts<App> for Writer {
     }
 }
 
-async fn admit(parts: &Parts, app: &App, op: Op) -> Result<(Caller, Principal), Response> {
-    let from = parts
+fn peer(parts: &Parts) -> SocketAddr {
+    parts
         .extensions
         .get::<ConnectInfo<SocketAddr>>()
-        .map_or(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)), |info| info.0);
+        .map_or(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)), |info| info.0)
+}
+
+/// Lets a request to `/mcp/{bank}` in if it may read, and attaches the [`Visit`] each tool call
+/// checks: the gate's answer to a write is known before any tool asks for one.
+async fn visit(
+    State(app): State<App>,
+    Path(bank): Path<String>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let bank = match bank.parse::<BankName>() {
+        Ok(bank) => bank,
+        Err(error) => {
+            return (StatusCode::BAD_REQUEST, error.to_string()).into_response();
+        }
+    };
+    let (mut parts, body) = request.into_parts();
+    let (from, headers) = (peer(&parts), &parts.headers);
+    let (principal, write) = match app.gate.admit(from, headers, Op::Write).await {
+        Ok(principal) => (principal, Ok(())),
+        Err(refusal) => match app.gate.admit(from, headers, Op::Read).await {
+            Ok(principal) => (principal, Err(refusal.to_string())),
+            Err(refusal) => return denied(refusal),
+        },
+    };
+    parts.extensions.insert(Visit {
+        bank,
+        principal,
+        write,
+    });
+    next.run(Request::from_parts(parts, body)).await
+}
+
+async fn admit(parts: &Parts, app: &App, op: Op) -> Result<(Caller, Principal), Response> {
     let principal = app
         .gate
-        .admit(from, &parts.headers, op)
+        .admit(peer(parts), &parts.headers, op)
         .await
         .map_err(denied)?;
     let program = parts
