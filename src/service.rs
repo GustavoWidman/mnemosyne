@@ -63,15 +63,20 @@ impl Service {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Creates the bank if it is missing. The bool says whether this call created it.
+    /// Creates the bank if it is missing. The bool says whether this call created it. Either
+    /// way the reply names the command that prints the instructions for an agent.
     pub fn create(&self, bank: &BankName, voice: &Voice) -> Result<(bool, String), Failure> {
         let mut state = self.lock();
         let bank = bank.as_str();
+        let instructions = voice.say(Command::Instructions);
+        let tell = format!(
+            "Print the instructions for your agents' CLAUDE.md or AGENTS.md: {instructions}"
+        );
         if state.store.create(bank)? {
             let note = voice.say(Command::Note);
             return Ok((
                 true,
-                format!("Created the memory {bank}. Save a memory: {note}"),
+                format!("Created the memory {bank}. Save a memory: {note}\n\n{tell}"),
             ));
         }
         let len = state.store.read(bank).memory_count()?;
@@ -79,7 +84,7 @@ impl Service {
         let held = plural(len, "memory", "memories");
         Ok((
             false,
-            format!("The memory {bank} exists and holds {held}. Read it: {wake}"),
+            format!("The memory {bank} exists and holds {held}. Read it: {wake}\n\n{tell}"),
         ))
     }
 
