@@ -8,6 +8,7 @@
 //! |--------|-------------------------|------------|---------------------------------------|
 //! | PUT    | `/v1/banks/{bank}`      |            | 201 created, 200 already there        |
 //! | GET    | `…/wake?part=&mark=`    |            | a part of the wake document           |
+//! | GET    | `…/wake?all=true&mark=` |            | the whole wake document               |
 //! | POST   | `…/notes`               | [`Note`]   | the memory's id, maybe a compression  |
 //! | GET    | `…/nap`                 |            | the next compression, if one is free  |
 //! | POST   | `…/naps`                | [`Nap`]    | saved, and the next compression       |
@@ -77,6 +78,9 @@ pub struct Config {
 pub struct WakeQuery {
     pub part: Option<usize>,
     pub mark: Option<u64>,
+    /// Every part in one reply, with nothing between them. Takes no `part`.
+    #[serde(default)]
+    pub all: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

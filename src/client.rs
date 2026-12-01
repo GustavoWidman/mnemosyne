@@ -68,6 +68,11 @@ impl Client {
         self.get("wake", &query)
     }
 
+    /// The whole wake document in one reply, as the memory is now.
+    pub fn wake_all(&self) -> Result<Answer, Unreachable> {
+        self.get("wake", &[("all", "true".to_owned())])
+    }
+
     /// Saves a memory. With no answer it sends the note again under the same `request`, so the
     /// memory is written once however many attempts reach the server.
     pub fn note(&self, text: &str, date: &str, request: Uuid) -> Result<Answer, Unreachable> {

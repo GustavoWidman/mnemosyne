@@ -257,3 +257,35 @@ fn a_lower_byte_limit_leaves_saved_text_readable() {
     let dump = client.export().unwrap().unwrap();
     assert_eq!(dump.memories[0].text, long);
 }
+
+#[test]
+fn the_whole_document_reads_in_one_reply_and_ends_like_the_last_part() {
+    let server = Server::start(Duration::ZERO);
+    let client = server.client("bank");
+    ok(client.init().unwrap());
+    for n in 0..5 {
+        note(&client, &format!("memory {n}"));
+    }
+    ok(client.config(&["part_lines=2".to_owned()]).unwrap());
+
+    let parts = read_all(&client);
+    assert_eq!(parts.len(), 3);
+    let whole = ok(client.wake_all().unwrap());
+    let in_parts: Vec<&str> = parts.iter().flat_map(|part| memory_lines(part)).collect();
+    assert_eq!(memory_lines(&whole), in_parts);
+    assert!(!whole.contains("Part "), "{whole}");
+    assert!(
+        whole.contains("\nEnd of memory.\n\nCompress #0-1"),
+        "{whole}"
+    );
+
+    let both = format!("{}/v1/banks/bank/wake?all=true&part=2", server.url);
+    let refused = ureq::get(&both)
+        .header("authorization", format!("Bearer {}", server.token))
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .call()
+        .unwrap();
+    assert_eq!(refused.status(), 400);
+}

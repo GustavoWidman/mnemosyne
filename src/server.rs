@@ -17,7 +17,7 @@ use tokio::task::JoinSet;
 
 use crate::api::{self, BankName, Dump, WakeQuery};
 use crate::auth::{self, Denied, Gate, Op, Principal, SignIn};
-use crate::core::Voice;
+use crate::core::{Part, Voice};
 use crate::service::{Caller, Failure, Service};
 
 const IMPORT_BYTES: usize = 512 << 20;
@@ -257,7 +257,14 @@ async fn wake(
     Query(query): Query<WakeQuery>,
     Reader(c, writes): Reader,
 ) -> Answer {
-    let part = query.part.unwrap_or(1);
+    let part = match (query.all, query.part) {
+        (false, part) => Part::Number(part.unwrap_or(1)),
+        (true, None) => Part::All,
+        (true, Some(_)) => {
+            let text = "Ask for one part or for all of them, not both.";
+            return Err((StatusCode::BAD_REQUEST, text).into_response());
+        }
+    };
     blocking(s, bank, move |s, b| {
         s.wake(b, part, query.mark, &c.voice, writes)
     })
