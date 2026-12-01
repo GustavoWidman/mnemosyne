@@ -1,0 +1,182 @@
+use std::fmt::Write;
+
+use super::refusal::plural;
+use super::snapshot::waiting;
+use super::{
+    Block, Command, Error, Knobs, MemoryId, Refusal, Snapshot, Span, Voice, cover, paginate,
+};
+
+/// Blocks up to this size compress from their raw memories; larger ones from their two halves.
+const FROM_MEMORIES: u64 = 16;
+
+/// Renders every reply a reader sees, from one snapshot, in one voice.
+pub struct View<'a, S> {
+    pub snapshot: &'a S,
+    pub knobs: &'a Knobs,
+    pub voice: &'a Voice,
+}
+
+impl<S: Snapshot> View<'_, S> {
+    /// Part `part` (from 1) of the wake document as of `t` memories, or of every memory now.
+    ///
+    /// A block with no summary yet prints as its two halves, recursively, so wake always
+    /// answers. After the last part comes the compression prompt for `next`, if given.
+    pub fn wake(
+        &self,
+        part: usize,
+        t: Option<u64>,
+        next: Option<Block>,
+    ) -> Result<String, Error<S::Error>> {
+        let len = self.snapshot.memory_count().map_err(Error::Store)?;
+        let t = t.unwrap_or(len);
+        if t > len {
+            return Err(Refusal::Future { t, len }.into());
+        }
+        if t == 0 {
+            if part != 1 {
+                return Err(Refusal::NoPart { part, parts: 1 }.into());
+            }
+            return Ok(format!(
+                "The memory is empty. Save the first memory: {}",
+                self.voice.say(Command::Note)
+            ));
+        }
+        let mut lines = Vec::new();
+        for span in cover(t, self.knobs.wake_lines) {
+            self.expand(span, &mut lines).map_err(Error::Store)?;
+        }
+        let parts = paginate(&lines, self.knobs.part_bytes, self.knobs.part_lines);
+        let count = parts.len();
+        let page = part
+            .checked_sub(1)
+            .and_then(|i| parts.get(i))
+            .ok_or(Refusal::NoPart { part, parts: count })?;
+
+        let mut out = String::new();
+        if count > 1 {
+            let memories = plural(t, "memory", "memories");
+            writeln!(
+                out,
+                "Memory as of {memories}, part {part} of {count}, oldest first."
+            )
+            .unwrap();
+        }
+        for line in *page {
+            writeln!(out, "{line}").unwrap();
+        }
+        if part < count {
+            let next_part = Command::WakePart { part: part + 1, t };
+            write!(
+                out,
+                "Part {part} of {count} ends here. Read on: {}",
+                self.voice.say(next_part)
+            )
+            .unwrap();
+        } else {
+            out.push_str("End of memory.");
+            if let Some(block) = next {
+                write!(
+                    out,
+                    "\n\n{}",
+                    self.compression(block).map_err(Error::Store)?
+                )
+                .unwrap();
+            }
+        }
+        Ok(out)
+    }
+
+    /// The prompt that asks the reader to compress `block` into one summary.
+    pub fn compression(&self, block: Block) -> Result<String, S::Error> {
+        let mut lines = Vec::new();
+        if block.size() <= FROM_MEMORIES {
+            for id in block.lo()..block.end() {
+                lines.push(self.snapshot.memory(MemoryId(id))?.to_string());
+            }
+        } else {
+            for half in block.halves() {
+                self.expand(half, &mut lines)?;
+            }
+        }
+        let mut out = format!(
+            "Compress #{block} into one line of at most {} bytes. Keep the decisions, facts and \
+             lessons that still matter, leave out the rest, and add nothing that is not below.\n\n",
+            self.knobs.entry_bytes
+        );
+        for line in lines {
+            writeln!(out, "  {line}").unwrap();
+        }
+        let others = waiting(self.snapshot)?.saturating_sub(1);
+        if others > 0 {
+            let wait = plural(others, "compression waits", "compressions wait");
+            write!(out, "\n{wait} after this one.").unwrap();
+        }
+        write!(out, "\nSave it: {}", self.voice.say(Command::Nap(block))).unwrap();
+        Ok(out)
+    }
+
+    /// The reply to a request for work: the compression prompt for `next`, or that none waits.
+    pub fn nap(&self, next: Option<Block>) -> Result<String, S::Error> {
+        match next {
+            Some(block) => self.compression(block),
+            None => Ok("Nothing left to compress.".to_owned()),
+        }
+    }
+
+    /// The reply to a saved memory, followed by the compression prompt for `next`, if given.
+    pub fn noted(&self, id: MemoryId, next: Option<Block>) -> Result<String, S::Error> {
+        let mut out = format!("Saved as #{id}.");
+        if let Some(block) = next {
+            write!(out, "\n\n{}", self.compression(block)?).unwrap();
+        }
+        Ok(out)
+    }
+
+    /// The reply to a saved summary, followed by the next compression prompt or that none waits.
+    pub fn saved(&self, block: Block, next: Option<Block>) -> Result<String, S::Error> {
+        Ok(format!(
+            "Saved the summary of #{block}.\n\n{}",
+            self.nap(next)?
+        ))
+    }
+
+    /// `block` opened into its two halves: each a summary, a single memory, or a line saying it
+    /// has no summary yet. Halves past the last memory are left out.
+    pub fn zoom(&self, block: Block) -> Result<String, Error<S::Error>> {
+        let len = self.snapshot.memory_count().map_err(Error::Store)?;
+        if block.lo() >= len {
+            return Err(Refusal::Outside { block, len }.into());
+        }
+        let mut lines = Vec::new();
+        for half in block.halves().into_iter().filter(|half| half.lo() < len) {
+            let line = match half {
+                Span::Memory(id) => self.snapshot.memory(id).map_err(Error::Store)?.to_string(),
+                Span::Block(half) => match self.snapshot.summary(half).map_err(Error::Store)? {
+                    Some(text) => format!("#{half} {text}"),
+                    None => format!(
+                        "#{half} has no summary yet. Open it: {}",
+                        self.voice.say(Command::Zoom(half))
+                    ),
+                },
+            };
+            lines.push(line);
+        }
+        Ok(lines.join("\n"))
+    }
+
+    /// The lines that print `span`: its summary, or its halves' lines when it has none yet.
+    fn expand(&self, span: Span, lines: &mut Vec<String>) -> Result<(), S::Error> {
+        match span {
+            Span::Memory(id) => lines.push(self.snapshot.memory(id)?.to_string()),
+            Span::Block(block) => match self.snapshot.summary(block)? {
+                Some(text) => lines.push(format!("#{block} {text}")),
+                None => {
+                    for half in block.halves() {
+                        self.expand(half, lines)?;
+                    }
+                }
+            },
+        }
+        Ok(())
+    }
+}
