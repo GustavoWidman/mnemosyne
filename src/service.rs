@@ -8,8 +8,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::api::{self, BankName, Dump, DumpMemory, DumpSummary};
 use crate::core::{
-    self, Block, Command, Date, Entry, Knob, Knobs, Recall, Refusal, Snapshot, View, Voice, plural,
-    ready,
+    self, Block, Command, Date, Entry, Knob, Knobs, Part, Recall, Refusal, Snapshot, View, Voice,
+    plural, ready,
 };
 use crate::lease::Leases;
 use crate::store::{Contents, Reader, Stamp, Store};
@@ -83,13 +83,13 @@ impl Service {
         ))
     }
 
-    /// Part `part` of the wake document at `mark`, or as the memory is now. The last part hands
+    /// `part` of the wake document at `mark`, or as the memory is now. The last part hands
     /// out a compression only when `compress`, so a caller that may not save summaries is never
     /// asked to write one.
     pub fn wake(
         &self,
         bank: &BankName,
-        part: usize,
+        part: Part,
         mark: Option<u64>,
         voice: &Voice,
         compress: bool,

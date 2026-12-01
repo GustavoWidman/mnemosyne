@@ -10,6 +10,15 @@ use super::{
 /// lines of its two halves.
 const LARGEST_BLOCK_FROM_MEMORIES: u64 = 16;
 
+/// Which of the wake document to print.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// One part, numbered from 1.
+    Number(usize),
+    /// Every part, in one reply.
+    All,
+}
+
 /// Renders every reply a reader sees, from one snapshot, in one voice.
 pub struct View<'a, S> {
     pub snapshot: &'a S,
@@ -18,8 +27,9 @@ pub struct View<'a, S> {
 }
 
 impl<S: Snapshot> View<'_, S> {
-    /// Part `part` (from 1) of the wake document at the snapshot's mark. Each part but the last
-    /// names that mark, so a reader gets every part from the same snapshot.
+    /// `part` of the wake document at the snapshot's mark. Each numbered part but the last
+    /// names that mark, so a reader gets every part from the same snapshot; [`Part::All`] prints
+    /// the parts in one reply, with no line between them.
     ///
     /// A block with no summary yet prints as its two halves, recursively, so wake always
     /// answers. After the last part comes the compression prompt `next` returns, if any. It is
@@ -27,12 +37,14 @@ impl<S: Snapshot> View<'_, S> {
     /// hand out work only to a reader who finished.
     pub fn wake(
         &self,
-        part: usize,
+        part: Part,
         next: impl FnOnce() -> Result<Option<String>, S::Error>,
     ) -> Result<String, Error<S::Error>> {
         let len = self.snapshot.memory_count().map_err(Error::Store)?;
         if len == 0 {
-            if part != 1 {
+            if let Part::Number(part) = part
+                && part != 1
+            {
                 return Err(Refusal::NoPart { part, parts: 1 }.into());
             }
             return Ok(format!(
@@ -44,6 +56,16 @@ impl<S: Snapshot> View<'_, S> {
         for span in cover(len, self.knobs.wake_lines) {
             self.expand(span, &mut lines).map_err(Error::Store)?;
         }
+        let mut out = String::new();
+        let part = match part {
+            Part::All => {
+                for line in &lines {
+                    writeln!(out, "{line}").unwrap();
+                }
+                return self.end(out, next);
+            }
+            Part::Number(part) => part,
+        };
         let parts = paginate(&lines, self.knobs.part_bytes, self.knobs.part_lines);
         let count = parts.len();
         let page = part
@@ -51,7 +73,6 @@ impl<S: Snapshot> View<'_, S> {
             .and_then(|i| parts.get(i))
             .ok_or(Refusal::NoPart { part, parts: count })?;
 
-        let mut out = String::new();
         if count > 1 {
             let memories = plural(len, "memory", "memories");
             writeln!(
@@ -63,23 +84,31 @@ impl<S: Snapshot> View<'_, S> {
         for line in *page {
             writeln!(out, "{line}").unwrap();
         }
-        if part < count {
-            let mark = self.snapshot.mark().map_err(Error::Store)?;
-            let next_part = Command::WakePart {
-                part: part + 1,
-                mark,
-            };
-            write!(
-                out,
-                "Part {part} of {count} ends here. Read on: {}",
-                self.voice.say(next_part)
-            )
-            .unwrap();
-        } else {
-            out.push_str("End of memory.");
-            if let Some(prompt) = next().map_err(Error::Store)? {
-                write!(out, "\n\n{prompt}").unwrap();
-            }
+        if part == count {
+            return self.end(out, next);
+        }
+        let mark = self.snapshot.mark().map_err(Error::Store)?;
+        let next_part = Command::WakePart {
+            part: part + 1,
+            mark,
+        };
+        write!(
+            out,
+            "Part {part} of {count} ends here. Read on: {}",
+            self.voice.say(next_part)
+        )
+        .unwrap();
+        Ok(out)
+    }
+
+    fn end(
+        &self,
+        mut out: String,
+        next: impl FnOnce() -> Result<Option<String>, S::Error>,
+    ) -> Result<String, Error<S::Error>> {
+        out.push_str("End of memory.");
+        if let Some(prompt) = next().map_err(Error::Store)? {
+            write!(out, "\n\n{prompt}").unwrap();
         }
         Ok(out)
     }
