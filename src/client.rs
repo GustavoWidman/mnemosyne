@@ -32,11 +32,12 @@ pub struct Client {
     agent: Agent,
     bank: String,
     program: String,
-    source: String,
+    authorization: Option<String>,
 }
 
 impl Client {
-    pub fn new(url: &str, bank: &BankName, program: &str, source: &str) -> Self {
+    /// A client for `bank` on the server at `url`, sending `token` as a bearer token when given.
+    pub fn new(url: &str, bank: &BankName, program: &str, token: Option<&str>) -> Self {
         let agent = Agent::config_builder()
             .http_status_as_error(false)
             .timeout_global(Some(TIMEOUT))
@@ -47,7 +48,7 @@ impl Client {
             agent,
             bank: format!("{}/v1/banks/{bank}", url.trim_end_matches('/')),
             program: program.to_owned(),
-            source: source.to_owned(),
+            authorization: token.map(|token| format!("Bearer {token}")),
         }
     }
 
@@ -160,9 +161,11 @@ impl Client {
     }
 
     fn who<B>(&self, request: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
-        request
-            .header(api::PROGRAM, &self.program)
-            .header(api::SOURCE, &self.source)
+        let request = request.header(api::PROGRAM, &self.program);
+        match &self.authorization {
+            Some(authorization) => request.header("authorization", authorization),
+            None => request,
+        }
     }
 }
 

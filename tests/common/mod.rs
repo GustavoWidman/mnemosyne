@@ -1,25 +1,50 @@
 #![allow(dead_code)]
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use mnemosyne::auth::{self, Access, Gate, Password, Tokens, Whois};
 use mnemosyne::client::{Answer, Client};
 use mnemosyne::server;
 use mnemosyne::service::Service;
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 
+/// The name the server records for what [`Server::client`] writes.
+pub const AGENT: &str = "tester";
+
 pub struct Server {
     pub url: String,
+    /// A token the server lets in as [`AGENT`].
+    pub token: String,
+    pub database: PathBuf,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
     _dir: TempDir,
 }
 
 impl Server {
+    /// A server in password mode that knows one token.
     pub fn start(lease: Duration) -> Self {
+        Self::with(lease, Access::Password, None)
+    }
+
+    pub fn with(lease: Duration, access: Access, password: Option<Password>) -> Self {
+        let (token, line) = auth::mint(AGENT).unwrap();
+        let whois = Whois {
+            socket: "/nonexistent/tailscaled.sock".into(),
+            capability: None,
+        };
+        let gate = Arc::new(Gate::new(
+            access,
+            Tokens::parse(&line).unwrap(),
+            password,
+            whois,
+        ));
         let dir = tempfile::tempdir().unwrap();
-        let service = Arc::new(Service::open(&dir.path().join("memory.sqlite"), lease).unwrap());
+        let database = dir.path().join("memory.sqlite");
+        let service = Arc::new(Service::open(&database, lease).unwrap());
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -31,19 +56,29 @@ impl Server {
                 let shutdown = async {
                     let _ = stopped.await;
                 };
-                server::serve(listener, service, shutdown).await.unwrap();
+                server::serve(vec![listener], service, gate, shutdown)
+                    .await
+                    .unwrap();
             });
         });
         Self {
             url,
+            token,
+            database,
             stop: Some(stop),
             thread: Some(thread),
             _dir: dir,
         }
     }
 
-    pub fn client(&self, bank: &str, source: &str) -> Client {
-        Client::new(&self.url, &bank.parse().unwrap(), "mnem", source)
+    /// A client that sends [`Server::token`].
+    pub fn client(&self, bank: &str) -> Client {
+        Client::new(&self.url, &bank.parse().unwrap(), "mnem", Some(&self.token))
+    }
+
+    /// A client that sends no token.
+    pub fn anonymous(&self, bank: &str) -> Client {
+        Client::new(&self.url, &bank.parse().unwrap(), "mnem", None)
     }
 }
 
