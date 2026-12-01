@@ -8,11 +8,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::api::{self, BankName, Dump, DumpMemory, DumpSummary};
 use crate::core::{
-    self, Block, Command, Date, Entry, Knob, Knobs, Part, Recall, Refusal, Snapshot, View, Voice,
-    plural, ready,
+    self, Block, Command, Date, Entry, Knob, Knobs, Line, Memory, Part, Pattern, Recall, Refusal,
+    Snapshot, View, Voice, pending, pending_count, plural, ready, sizes,
 };
 use crate::lease::Leases;
-use crate::store::{Contents, Reader, Stamp, Store};
+use crate::store::{Contents, Reader, Stamp, Store, Written};
 
 #[derive(Clone, Debug)]
 pub struct Caller {
@@ -36,6 +36,55 @@ impl From<rusqlite::Error> for Failure {
 }
 
 pub type Reply = Result<String, Failure>;
+
+/// A bank at a glance.
+#[derive(Clone, Debug)]
+pub struct Overview {
+    pub name: String,
+    pub memories: u64,
+    pub summaries: u64,
+    /// Blocks with no summary yet.
+    pub pending: u64,
+    pub last: Option<Written>,
+}
+
+/// A line of the tree and who wrote it. A bare block has no writer.
+#[derive(Clone, Debug)]
+pub struct Shown {
+    pub line: Line,
+    pub written: Option<Written>,
+}
+
+/// One page of the log, newest first, out of every memory that matched.
+#[derive(Clone, Debug)]
+pub struct Log {
+    pub rows: Vec<(Memory, Written)>,
+    pub matches: u64,
+    /// Every writer of the bank's memories, with how many each wrote.
+    pub sources: Vec<(String, u64)>,
+}
+
+/// How far the summaries are behind the memories.
+#[derive(Clone, Debug)]
+pub struct Compression {
+    pub levels: Vec<Level>,
+    /// How many blocks have no summary yet.
+    pub pending: u64,
+    /// The first of those, smallest first, then oldest.
+    pub first_pending: Vec<Block>,
+    /// The blocks a summary is accepted for now that no agent holds: what a nap hands out next.
+    pub ready: Vec<Block>,
+    /// Blocks out with an agent, and how long until each lease ends.
+    pub leases: Vec<(Block, Duration)>,
+}
+
+/// The summaries of one block size: how many are saved of how many the log fills.
+#[derive(Clone, Copy, Debug)]
+pub struct Level {
+    pub size: u64,
+    pub saved: u64,
+    pub blocks: u64,
+}
 
 pub struct Service {
     state: Mutex<State>,
@@ -180,25 +229,36 @@ impl Service {
     }
 
     pub fn forget(&self, bank: &BankName, block: &str, voice: &Voice) -> Reply {
-        let mut state = self.lock();
-        let bank = bank.as_str();
-        knobs(&state.store, bank, voice)?;
-        let block: Block = block.parse().map_err(refuse)?;
         let nap = voice.say(Command::NextNap);
-        match state.store.forget(bank, block)? {
-            0 => Err(Failure::Refused(format!(
+        match self.forgotten(bank, block, voice)? {
+            (block, 0) => Err(Failure::Refused(format!(
                 "#{block} has no summary to forget. See what the memory holds: {}",
                 voice.say(Command::Wake)
             ))),
-            1 => Ok(format!(
+            (block, 1) => Ok(format!(
                 "Forgot the summary of #{block}. Write it again: {nap}"
             )),
-            gone => Ok(format!(
+            (block, gone) => Ok(format!(
                 "Forgot the summary of #{block} and {} built on it or after it. Write \
                  them again: {nap}",
                 plural(gone as u64 - 1, "summary", "summaries")
             )),
         }
+    }
+
+    /// Drops the summary of `block` and every one built on it or after it, and says how many
+    /// went.
+    pub fn forgotten(
+        &self,
+        bank: &BankName,
+        block: &str,
+        voice: &Voice,
+    ) -> Result<(Block, usize), Failure> {
+        let mut state = self.lock();
+        let bank = bank.as_str();
+        knobs(&state.store, bank, voice)?;
+        let block: Block = block.parse().map_err(refuse)?;
+        Ok((block, state.store.forget(bank, block)?))
     }
 
     /// Applies `settings`, all or none, and shows the knobs.
@@ -272,6 +332,174 @@ impl Service {
                 .collect(),
         })
     }
+}
+
+/// What the dashboard reads. None of it writes or hands out a compression.
+impl Service {
+    pub fn overviews(&self) -> Result<Vec<Overview>, Failure> {
+        let state = self.lock();
+        let names = state.store.banks()?;
+        names
+            .into_iter()
+            .map(|name| overview(&state.store, name))
+            .collect()
+    }
+
+    pub fn overview(&self, bank: &BankName, voice: &Voice) -> Result<Overview, Failure> {
+        let state = self.lock();
+        knobs(&state.store, bank.as_str(), voice)?;
+        overview(&state.store, bank.as_str().to_owned())
+    }
+
+    /// The lines of the wake document as the memory is now.
+    pub fn tree(&self, bank: &BankName, voice: &Voice) -> Result<Vec<Shown>, Failure> {
+        let state = self.lock();
+        let (bank, knobs) = (bank.as_str(), knobs(&state.store, bank.as_str(), voice)?);
+        let read = state.store.read(bank);
+        let lines = view(&read, &knobs, voice).lines()?;
+        shown(&read, lines)
+    }
+
+    /// `block`'s two halves, as zoom opens it.
+    pub fn halves(
+        &self,
+        bank: &BankName,
+        block: &str,
+        voice: &Voice,
+    ) -> Result<Vec<Shown>, Failure> {
+        let state = self.lock();
+        let (bank, knobs) = (bank.as_str(), knobs(&state.store, bank.as_str(), voice)?);
+        let block: Block = block.parse().map_err(refuse)?;
+        let read = state.store.read(bank);
+        let lines = view(&read, &knobs, voice)
+            .halves(block)
+            .map_err(|error| refused(error, voice))?;
+        shown(&read, lines)
+    }
+
+    /// The memories `pattern` matches and `source` wrote, newest first, from the `skip`th match
+    /// on, `take` of them.
+    pub fn log(
+        &self,
+        bank: &BankName,
+        pattern: Option<&Pattern>,
+        source: Option<&str>,
+        (skip, take): (u64, usize),
+        voice: &Voice,
+    ) -> Result<Log, Failure> {
+        let state = self.lock();
+        knobs(&state.store, bank.as_str(), voice)?;
+        let read = state.store.read(bank.as_str());
+        let (mut rows, mut matches) = (Vec::new(), 0);
+        read.each_written(source, |memory, written| {
+            if pattern.is_none_or(|pattern| pattern.matches(&memory)) {
+                if matches >= skip && rows.len() < take {
+                    rows.push((memory, written));
+                }
+                matches += 1;
+            }
+            Ok(())
+        })?;
+        Ok(Log {
+            rows,
+            matches,
+            sources: read.sources()?,
+        })
+    }
+
+    /// The summaries saved at each size, the blocks still waiting and the leases out, with
+    /// at most `shown` of the waiting blocks named.
+    pub fn compression(
+        &self,
+        bank: &BankName,
+        shown: usize,
+        voice: &Voice,
+    ) -> Result<Compression, Failure> {
+        let state = self.lock();
+        let bank = bank.as_str();
+        knobs(&state.store, bank, voice)?;
+        let read = state.store.read(bank);
+        let len = read.memory_count()?;
+        let levels = sizes(len)
+            .map(|size| {
+                Ok(Level {
+                    size,
+                    saved: read.level_len(size)?,
+                    blocks: len / size,
+                })
+            })
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let saved = |size: u64| {
+            levels
+                .iter()
+                .find(|level| level.size == size)
+                .map_or(0, |level| level.saved)
+        };
+        let now = Instant::now();
+        let live = state.leases.live(bank, now);
+        let mut ready = ready(&read)?;
+        ready.retain(|block| live.iter().all(|(leased, _)| leased != block));
+        Ok(Compression {
+            pending: pending_count(len, saved),
+            first_pending: pending(len, saved).take(shown).collect(),
+            ready,
+            leases: live
+                .into_iter()
+                .map(|(block, until)| (block, until - now))
+                .collect(),
+            levels,
+        })
+    }
+
+    /// The summaries forgetting `block` would drop, `block`'s own first.
+    pub fn forgets(
+        &self,
+        bank: &BankName,
+        block: &str,
+        voice: &Voice,
+    ) -> Result<Vec<Shown>, Failure> {
+        let state = self.lock();
+        let bank = bank.as_str();
+        knobs(&state.store, bank, voice)?;
+        let block: Block = block.parse().map_err(refuse)?;
+        let read = state.store.read(bank);
+        let lines = state
+            .store
+            .forgets(bank, block)?
+            .into_iter()
+            .map(|block| {
+                let text = read.summary(block)?.expect("forgets lists saved summaries");
+                Ok(Line::Summary(block, text))
+            })
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        shown(&read, lines)
+    }
+}
+
+fn overview(store: &Store, name: String) -> Result<Overview, Failure> {
+    let read = store.read(&name);
+    let (memories, summaries) = (read.memory_count()?, read.summary_count()?);
+    let (pending, last) = (core::waiting(&read)?, read.last_written()?);
+    Ok(Overview {
+        name,
+        memories,
+        summaries,
+        pending,
+        last,
+    })
+}
+
+fn shown(read: &Reader, lines: Vec<Line>) -> Result<Vec<Shown>, Failure> {
+    lines
+        .into_iter()
+        .map(|line| {
+            let written = match line {
+                Line::Bare(_) => None,
+                _ => read.written(line.span())?,
+            };
+            Ok(Shown { line, written })
+        })
+        .collect()
 }
 
 fn view<'a>(reader: &'a Reader<'a>, knobs: &'a Knobs, voice: &'a Voice) -> View<'a, Reader<'a>> {

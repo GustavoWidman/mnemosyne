@@ -28,5 +28,5 @@ pub use recall::{Pattern, PatternError, Recall};
 pub use refusal::{Error, Refusal, plural};
 pub use render::{Line, Part, View};
 pub use snapshot::{InMemory, Snapshot, admit, next_nap, ready, waiting};
-pub use tree::{cover, pending, pending_count};
+pub use tree::{cover, pending, pending_count, sizes};
 pub use voice::{Command, Voice};
