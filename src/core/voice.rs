@@ -54,7 +54,7 @@ impl Voice {
                 format!("{program} {args}")
             }
             Self::Mcp => match command {
-                Command::Init => "init()".to_owned(),
+                Command::Init => "mnem init".to_owned(),
                 Command::Instructions => "mnem instructions".to_owned(),
                 Command::Wake => "wake()".to_owned(),
                 Command::WakePart { part, mark } => format!("wake(part={part}, mark={mark})"),
