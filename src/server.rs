@@ -16,7 +16,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
 use crate::api::{self, BankName, Dump, WakeQuery};
-use crate::auth::{self, Denied, Gate, Op, SignIn};
+use crate::auth::{self, Denied, Gate, Op, Principal, SignIn};
 use crate::core::Voice;
 use crate::service::{Caller, Failure, Service};
 
@@ -92,8 +92,8 @@ pub async fn serve(
 
 type Shared = State<Arc<Service>>;
 
-/// A caller let in to read.
-struct Reader(Caller);
+/// A caller let in to read, and whether it may also write.
+struct Reader(Caller, bool);
 /// A caller let in to write, which the store records as the source of what it writes.
 struct Writer(Caller);
 
@@ -101,7 +101,8 @@ impl FromRequestParts<App> for Reader {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Response> {
-        admit(parts, app, Op::Read).await.map(Self)
+        let (caller, principal) = admit(parts, app, Op::Read).await?;
+        Ok(Self(caller, principal != Principal::Anyone))
     }
 }
 
@@ -109,11 +110,12 @@ impl FromRequestParts<App> for Writer {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Response> {
-        admit(parts, app, Op::Write).await.map(Self)
+        let (caller, _) = admit(parts, app, Op::Write).await?;
+        Ok(Self(caller))
     }
 }
 
-async fn admit(parts: &Parts, app: &App, op: Op) -> Result<Caller, Response> {
+async fn admit(parts: &Parts, app: &App, op: Op) -> Result<(Caller, Principal), Response> {
     let from = parts
         .extensions
         .get::<ConnectInfo<SocketAddr>>()
@@ -130,12 +132,13 @@ async fn admit(parts: &Parts, app: &App, op: Op) -> Result<Caller, Response> {
         .map(str::trim)
         .filter(|value| !value.is_empty() && value.len() <= HEADER_BYTES)
         .unwrap_or("mnem");
-    Ok(Caller {
+    let caller = Caller {
         voice: Voice::Cli {
             program: program.to_owned(),
         },
         source: principal.to_string(),
-    })
+    };
+    Ok((caller, principal))
 }
 
 fn denied(denied: Denied) -> Response {
@@ -252,12 +255,14 @@ async fn wake(
     State(s): Shared,
     Path(bank): Path<String>,
     Query(query): Query<WakeQuery>,
-    Reader(c): Reader,
+    Reader(c, writes): Reader,
 ) -> Answer {
     let part = query.part.unwrap_or(1);
-    blocking(s, bank, move |s, b| s.wake(b, part, query.mark, &c.voice))
-        .await
-        .map(text)
+    blocking(s, bank, move |s, b| {
+        s.wake(b, part, query.mark, &c.voice, writes)
+    })
+    .await
+    .map(text)
 }
 
 async fn note(
@@ -292,7 +297,7 @@ async fn zoom(
     State(s): Shared,
     Path(bank): Path<String>,
     Query(query): Query<api::ZoomQuery>,
-    Reader(c): Reader,
+    Reader(c, _): Reader,
 ) -> Answer {
     blocking(s, bank, move |s, b| s.zoom(b, &query.block, &c.voice))
         .await
@@ -303,7 +308,7 @@ async fn recall(
     State(s): Shared,
     Path(bank): Path<String>,
     Query(query): Query<api::RecallQuery>,
-    Reader(c): Reader,
+    Reader(c, _): Reader,
 ) -> Answer {
     blocking(s, bank, move |s, b| s.recall(b, &query.pattern, &c.voice))
         .await
@@ -321,7 +326,7 @@ async fn forget(
         .map(text)
 }
 
-async fn config(State(s): Shared, Path(bank): Path<String>, Reader(c): Reader) -> Answer {
+async fn config(State(s): Shared, Path(bank): Path<String>, Reader(c, _): Reader) -> Answer {
     blocking(s, bank, move |s, b| s.config(b, &[], &c.voice))
         .await
         .map(text)
