@@ -83,8 +83,17 @@ impl Service {
         ))
     }
 
-    /// Part `part` of the wake document at `mark`, or as the memory is now.
-    pub fn wake(&self, bank: &BankName, part: usize, mark: Option<u64>, voice: &Voice) -> Reply {
+    /// Part `part` of the wake document at `mark`, or as the memory is now. The last part hands
+    /// out a compression only when `compress`, so a caller that may not save summaries is never
+    /// asked to write one.
+    pub fn wake(
+        &self,
+        bank: &BankName,
+        part: usize,
+        mark: Option<u64>,
+        voice: &Voice,
+        compress: bool,
+    ) -> Reply {
         let mut state = self.lock();
         let State { store, leases } = &mut *state;
         let (bank, knobs) = (bank.as_str(), knobs(store, bank.as_str(), voice)?);
@@ -96,6 +105,9 @@ impl Service {
             None => store.read(bank),
         };
         let prompt = || {
+            if !compress {
+                return Ok(None);
+            }
             let block = leases.take(bank, &ready(&now)?, Instant::now());
             block
                 .map(|block| view(&now, &knobs, voice).compression(block))
