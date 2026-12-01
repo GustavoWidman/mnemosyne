@@ -188,7 +188,7 @@ fn head(overview: &Overview, tab: Tab) -> Markup {
             dl.stats {
                 div { dt { "Memories" } dd { (count(overview.memories)) } }
                 div { dt { "Summaries" } dd { (count(overview.summaries)) } }
-                div.waiting[overview.pending > 0] {
+                div class=[(overview.pending > 0).then_some("waiting")] {
                     dt { "Waiting" }
                     dd { (count(overview.pending)) }
                 }
@@ -591,7 +591,7 @@ fn block_of(line: &Line) -> Block {
 fn time(at: i64, ago: bool) -> Markup {
     let utc = DateTime::from_timestamp_millis(at).unwrap_or_default();
     html! {
-        time.ago[ago] datetime=(utc.to_rfc3339_opts(SecondsFormat::Millis, true)) data-at=(at) {
+        time class=[ago.then_some("ago")] datetime=(utc.to_rfc3339_opts(SecondsFormat::Millis, true)) data-at=(at) {
             (utc.format("%Y-%m-%d %H:%M UTC"))
         }
     }
