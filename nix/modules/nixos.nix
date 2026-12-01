@@ -5,16 +5,39 @@
 }:
 let
   cfg = config.services.mnemosyne;
+
+  # systemd hands each file to the service as a credential, under its name here
+  credentials = lib.filterAttrs (_: file: file != null) {
+    tokens = cfg.tokensFile;
+    password-hash = cfg.passwordHashFile;
+  };
+  flags = {
+    tokens = "--tokens-file";
+    password-hash = "--password-hash-file";
+  };
+
+  # the socket answers any local user, so the sandbox needs only to start after tailscaled
+  tailscale = lib.optional config.services.tailscale.enable "tailscaled.service";
 in
 {
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = cfg.access == "tailnet" || credentials != { };
+        message = ''
+          services.mnemosyne.access = "${cfg.access}" lets callers in by token or password; set
+          services.mnemosyne.tokensFile, services.mnemosyne.passwordHashFile or both.
+        '';
+      }
+    ];
+
     networking.firewall.allowedTCPPorts = lib.optional cfg.openFirewall cfg.port;
 
     systemd.services.mnemosyne = {
       description = "One memory for every agent on every machine";
       wantedBy = [ "multi-user.target" ];
-      wants = [ "network-online.target" ];
-      after = [ "network-online.target" ];
+      wants = [ "network-online.target" ] ++ tailscale;
+      after = [ "network-online.target" ] ++ tailscale;
 
       serviceConfig = {
         ExecStart = lib.escapeShellArgs (
@@ -24,7 +47,14 @@ in
             "--database"
             "%S/mnemosyne/memory.sqlite"
           ]
+          ++ lib.concatLists (
+            lib.mapAttrsToList (name: _: [
+              flags.${name}
+              "%d/${name}"
+            ]) credentials
+          )
         );
+        LoadCredential = lib.mapAttrsToList (name: file: "${name}:${file}") credentials;
         Restart = "on-failure";
         RestartSec = "5s";
 

@@ -21,15 +21,73 @@ in
       description = "The mnemosyne package to run.";
     };
 
-    address = mkOption {
-      type = types.str;
-      default = "127.0.0.1";
-      example = "0.0.0.0";
+    addresses = mkOption {
+      type = types.listOf types.str;
+      default = [ "127.0.0.1" ];
+      example = [
+        "100.101.102.103"
+        "127.0.0.1"
+      ];
       description = ''
-        Address to listen on. mnemosyned speaks plain http with no authentication yet, so
-        listen only where every client is trusted, such as a tailnet, or put a proxy that
-        terminates TLS and authenticates in front of it.
+        Addresses to listen on, all on `port`: say, this machine's tailnet address for agents
+        and loopback for a proxy that terminates TLS in front of it. mnemosyned speaks plain
+        http.
       '';
+    };
+
+    access = mkOption {
+      type = types.enum [
+        "tailnet"
+        "tailnet-or-password"
+        "password"
+        "public"
+      ];
+      default = "password";
+      description = ''
+        Who may read and write. `tailnet` lets in the tailnet nodes tailscaled names, and no
+        one else. `tailnet-or-password` also lets in anyone with a token or a session.
+        `password` lets in only a token or a session, and never asks tailscale. `public` lets
+        anyone read, and only a token or a session write. A session comes from signing in
+        with the password at `/auth/login`.
+      '';
+    };
+
+    tokensFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "/run/agenix/mnemosyne-tokens";
+      description = ''
+        File of the tokens agents may send, one `name sha256hex` line each; the name is what
+        the server records as the source of what the token writes. `mnemosyned token <name>`
+        prints a new token and its line. systemd hands the file to the service as a
+        credential, so it can stay readable by root alone.
+      '';
+    };
+
+    passwordHashFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "/run/agenix/mnemosyne-password";
+      description = ''
+        File holding the argon2id PHC string of the password people sign in with, as
+        `mnemosyned password-hash` prints it from a password on stdin.
+      '';
+    };
+
+    tailnetCapability = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "example.com/cap/mnemosyne";
+      description = ''
+        The app capability the tailnet policy must grant a node toward this one for it to be
+        let in as a tailnet node. Without it, every node of the tailnet is.
+      '';
+    };
+
+    tailscaleSocket = mkOption {
+      type = types.str;
+      default = "/run/tailscale/tailscaled.sock";
+      description = "tailscaled's LocalAPI socket, asked who a tailnet peer is.";
     };
 
     port = mkOption {
@@ -62,15 +120,26 @@ in
     };
   };
 
-  config.services.mnemosyne.arguments = [
-    "--listen"
-    (
-      if lib.hasInfix ":" cfg.address then
-        "[${cfg.address}]:${toString cfg.port}"
-      else
-        "${cfg.address}:${toString cfg.port}"
-    )
-    "--lease-seconds"
-    (toString cfg.leaseSeconds)
-  ];
+  config.services.mnemosyne.arguments =
+    lib.concatMap (address: [
+      "--listen"
+      (
+        if lib.hasInfix ":" address then
+          "[${address}]:${toString cfg.port}"
+        else
+          "${address}:${toString cfg.port}"
+      )
+    ]) cfg.addresses
+    ++ [
+      "--lease-seconds"
+      (toString cfg.leaseSeconds)
+      "--access"
+      cfg.access
+      "--tailscale-socket"
+      cfg.tailscaleSocket
+    ]
+    ++ lib.optionals (cfg.tailnetCapability != null) [
+      "--tailnet-capability"
+      cfg.tailnetCapability
+    ];
 }
