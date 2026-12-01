@@ -32,6 +32,18 @@ impl Leases {
         Some(block)
     }
 
+    /// Every block of `bank` out on a lease at `now`, oldest first, with when its lease ends.
+    pub fn live(&self, bank: &str, now: Instant) -> Vec<(Block, Instant)> {
+        let mut live: Vec<_> = self
+            .until
+            .iter()
+            .filter(|((of, _), until)| of == bank && **until > now)
+            .map(|((_, block), until)| (*block, *until))
+            .collect();
+        live.sort_by_key(|(block, _)| (block.size(), block.lo()));
+        live
+    }
+
     pub fn release(&mut self, bank: &str, block: Block) {
         self.until.remove(&(bank.to_owned(), block));
     }

@@ -59,7 +59,8 @@ fn tile(t: u64, alpha: f64, mut emit: impl FnMut(u64, u64)) {
     }
 }
 
-pub(super) fn sizes(t: u64) -> impl Iterator<Item = u64> {
+/// The sizes of the blocks the first `t` memories fill: 2, 4, 8 and up to `t`.
+pub fn sizes(t: u64) -> impl Iterator<Item = u64> {
     std::iter::successors(Some(2u64), |size| size.checked_mul(2)).take_while(move |&size| size <= t)
 }
 
