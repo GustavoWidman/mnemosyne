@@ -6,7 +6,9 @@ use super::{
     Block, Command, Error, Knobs, MemoryId, Refusal, Snapshot, Span, Voice, cover, paginate,
 };
 
-const FROM_MEMORIES: u64 = 16;
+/// The largest block whose compression prompt lists its memories. A larger block lists the
+/// lines of its two halves.
+const LARGEST_BLOCK_FROM_MEMORIES: u64 = 16;
 
 /// Renders every reply a reader sees, from one snapshot, in one voice.
 pub struct View<'a, S> {
@@ -85,7 +87,7 @@ impl<S: Snapshot> View<'_, S> {
     /// The prompt that asks the reader to compress `block` into one summary.
     pub fn compression(&self, block: Block) -> Result<String, S::Error> {
         let mut lines = Vec::new();
-        if block.size() <= FROM_MEMORIES {
+        if block.size() <= LARGEST_BLOCK_FROM_MEMORIES {
             for id in block.lo()..block.end() {
                 lines.push(self.snapshot.memory(MemoryId(id))?.to_string());
             }
