@@ -1,7 +1,7 @@
 use std::convert::Infallible;
 
 use super::tree::sizes;
-use super::{Block, Date, Entry, Error, Memory, MemoryId, Refusal, pending};
+use super::{Block, Date, Entry, Error, Memory, MemoryId, Refusal, pending, pending_count};
 
 /// A consistent read of the memory: the log and the summaries saved so far.
 ///
@@ -35,6 +35,12 @@ fn levels<S: Snapshot>(snapshot: &S, t: u64) -> Result<impl Fn(u64) -> u64, S::E
 pub fn next_nap<S: Snapshot>(snapshot: &S) -> Result<Option<Block>, S::Error> {
     let len = snapshot.memory_count()?;
     Ok(pending(len, levels(snapshot, len)?).next())
+}
+
+/// How many blocks have no summary yet.
+pub(super) fn waiting<S: Snapshot>(snapshot: &S) -> Result<u64, S::Error> {
+    let len = snapshot.memory_count()?;
+    Ok(pending_count(len, levels(snapshot, len)?))
 }
 
 /// Accepts a summary of `block` only where it keeps the tree whole: every memory in the block
