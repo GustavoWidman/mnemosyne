@@ -39,7 +39,7 @@ pub fn cover(t: u64, budget: usize) -> Vec<Span> {
         out.insert(i + 1, (lo + half, half));
     }
     out.into_iter()
-        .map(|(lo, size)| Span::new(lo, size))
+        .map(|(lo, size)| Span::new(lo, size).expect("tiles are aligned powers of two"))
         .collect()
 }
 
