@@ -1,10 +1,14 @@
 //! The memory model, with no IO: an append-only log of one-line memories, a binary tree of
 //! summaries over it, and the text of every reply.
+//!
+//! A store reads through [`Snapshot`] and checks writes with [`admit`]. The CLI and the MCP
+//! server print what [`View`], [`Recall`] and [`Refusal`] render, so both say the same thing.
 
 mod block;
 mod entry;
 mod memory;
 mod page;
+mod recall;
 mod refusal;
 mod render;
 mod snapshot;
@@ -15,6 +19,7 @@ pub use block::{Block, BlockError, Span};
 pub use entry::{Entry, EntryError, Knobs};
 pub use memory::{Date, DateError, Memory, MemoryId};
 pub use page::paginate;
+pub use recall::{Pattern, PatternError, Recall};
 pub use refusal::{Error, Refusal};
 pub use render::View;
 pub use snapshot::{InMemory, Snapshot, admit, next_nap};

@@ -5,3 +5,6 @@ edition = "2024"
 description = "One memory for every agent on every machine"
 license = "MIT"
 repository = "https://github.com/GustavoWidman/mnemosyne"
+
+[dependencies]
+regex = "1.13.2"
