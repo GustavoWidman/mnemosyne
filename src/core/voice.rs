@@ -5,7 +5,8 @@ use super::Block;
 pub enum Voice {
     /// A shell command, starting with `program`: `mnem wake 2 861`.
     Cli { program: String },
-    /// An MCP tool call: `wake(part=2, mark=861)`.
+    /// An MCP tool call: `wake(part=2, mark=861)`. A command no tool serves names the `mnem`
+    /// command that does it.
     Mcp,
 }
 
@@ -13,6 +14,8 @@ pub enum Voice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Init,
+    /// Print how an agent uses the memory.
+    Instructions,
     /// Read the memory from the start, as it is now.
     Wake,
     /// Read part `part` of the wake document at `mark`.
@@ -39,6 +42,7 @@ impl Voice {
             Self::Cli { program } => {
                 let args = match command {
                     Command::Init => "init".to_owned(),
+                    Command::Instructions => "instructions".to_owned(),
                     Command::Wake => "wake".to_owned(),
                     Command::WakePart { part, mark } => format!("wake {part} {mark}"),
                     Command::Note => format!("note \"{LINE}\""),
@@ -51,6 +55,7 @@ impl Voice {
             }
             Self::Mcp => match command {
                 Command::Init => "init()".to_owned(),
+                Command::Instructions => "mnem instructions".to_owned(),
                 Command::Wake => "wake()".to_owned(),
                 Command::WakePart { part, mark } => format!("wake(part={part}, mark={mark})"),
                 Command::Note => format!("note(text=\"{LINE}\")"),
