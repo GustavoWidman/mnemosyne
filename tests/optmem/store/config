@@ -1,0 +1,6 @@
+# The knobs of the mnemosyne memory this was exported from.
+# OptMem reads each NAME = VALUE line and ignores what follows a #.
+WAKE_LINES = 96
+ENTRY_CHARS = 280
+PART_CHARS = 8000
+PART_LINES = 500
