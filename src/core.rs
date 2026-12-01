@@ -2,10 +2,12 @@
 //! summaries over it, and the text of every reply.
 //!
 //! A store reads through [`Snapshot`] and checks writes with [`admit`]. The CLI and the MCP
-//! server print what [`View`], [`Recall`] and [`Refusal`] render, so both say the same thing.
+//! server print what [`View`], [`Recall`], [`Refusal`] and [`instructions`] render, so both
+//! say the same thing.
 
 mod block;
 mod entry;
+mod instructions;
 mod knobs;
 mod memory;
 mod page;
@@ -18,6 +20,7 @@ mod voice;
 
 pub use block::{Block, BlockError, Span};
 pub use entry::{Entry, EntryError};
+pub use instructions::instructions;
 pub use knobs::{Knob, KnobError, Knobs, MAX_ENTRY_BYTES};
 pub use memory::{Date, DateError, Memory, MemoryId};
 pub use page::paginate;

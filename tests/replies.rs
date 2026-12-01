@@ -402,3 +402,30 @@ fn recall_keeps_the_newest_matches_that_fit_one_part() {
 fn recall_rejects_a_pattern_that_is_not_a_regex() {
     assert!("(unclosed".parse::<Pattern>().is_err());
 }
+
+#[test]
+fn the_instructions_name_each_command_in_the_voice_they_are_read_in() {
+    let cli = mnemosyne::core::instructions(&cli());
+    for command in [
+        "mnem wake",
+        "mnem note \"<one line>\"",
+        "mnem recall",
+        "mnem zoom 0-15",
+    ] {
+        assert!(cli.contains(command), "{command} missing from:\n{cli}");
+    }
+    let mcp = mnemosyne::core::instructions(&Voice::Mcp);
+    for call in [
+        "wake()",
+        "note(text=",
+        "recall(pattern=",
+        "zoom(block=\"0-15\")",
+    ] {
+        assert!(mcp.contains(call), "{call} missing from:\n{mcp}");
+    }
+    assert!(!mcp.contains("mnem"), "{mcp}");
+    for text in [&cli, &mcp] {
+        assert!(text.contains("End of memory."), "{text}");
+        assert!(text.contains("Subagents never"), "{text}");
+    }
+}
