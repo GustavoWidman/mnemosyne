@@ -5,10 +5,16 @@ mod block;
 mod entry;
 mod memory;
 mod page;
+mod refusal;
+mod snapshot;
 mod tree;
+mod voice;
 
 pub use block::{Block, BlockError, Span};
 pub use entry::{Entry, EntryError, Knobs};
 pub use memory::{Date, DateError, Memory, MemoryId};
 pub use page::paginate;
+pub use refusal::{Error, Refusal};
+pub use snapshot::{InMemory, Snapshot, admit, next_nap};
 pub use tree::{cover, pending, pending_count};
+pub use voice::{Command, Voice};
