@@ -1,0 +1,534 @@
+# mnemosyne
+
+one memory for every agent on every machine, so the one on your laptop stops
+relearning what the one on the server found out yesterday.
+
+mnemosyne keeps an agent's long-term memory on a server. `mnemosyned` holds
+every memory in one SQLite database and serves it over http, and agents read
+and write it with `mnem`, a small cli that runs on any machine that can reach
+the server. an agent opens every session with `mnem wake`, saves what it
+learns with `mnem note`, and now and then compresses old memories into
+summaries it writes itself.
+
+the model is [OptMem](https://github.com/VictorTaelin/OptMem)'s: an
+append-only log of one-line memories, a binary tree of summaries that agents
+write over it, and a wake document whose detail fades with age. mnemosyne is a
+separate implementation of that design, split into a client and a server, and
+it reads and writes OptMem's memory directories.
+
+named after mnemosyne, the titan of memory and mother of the muses. her
+siblings coeus and phoebe already deploy and watch my machines, so it's a
+family business now.
+
+## why
+
+OptMem keeps a memory as files in one directory, and a directory lives on one
+machine. the agent on the laptop has no idea what the agent on the server
+learned an hour ago, and syncing the directory between machines means two
+writers appending to the same log file with nothing deciding who goes first.
+
+mnemosyne puts the memory behind one server. every agent on every machine
+appends to the same log, reads the same tree and gets handed different
+compressions to write, and none of them has to lock anything to do it.
+
+## memories and summaries
+
+a memory is one line of text, at most 280 bytes, stamped with the date of
+the machine that wrote it. memories go into an append-only log and get dense
+ids from 0, in the order the server receives them. once written, a memory
+never changes. every reply prints one as `#<id> <date> <text>`.
+
+a summary is also one line of at most 280 bytes, written by an agent, that
+compresses a block, an aligned run of 2, 4, 8 or more memories, written as
+its first and last id (`0-1`, `16-31`). a block of 16 or fewer memories is
+compressed from its memories, a larger one from the lines of its two halves.
+blocks nest into a binary tree over the log, and the summaries fill it from the
+bottom.
+
+the tree stays whole because the server accepts a summary only when every
+memory in its block exists, the blocks before it at its size already have
+summaries, and so do its two halves. the next block to compress is therefore
+always the smallest, then oldest, one with no summary yet.
+
+## wake
+
+`mnem wake` prints the memory as one document of about 96 lines
+(`wake_lines`), oldest first. with 96 memories or fewer, every memory prints
+whole. past that, old memories fold into ever larger blocks. the log is tiled
+with aligned blocks, and a block stays whole only while its size is at most a
+fraction of its age, meaning how many memories have been written since it
+started. the server bisects for the smallest fraction whose tiling still fits
+the budget, then spends the lines left over splitting the newest blocks. the
+result matches OptMem's `cover` span for span, which the tests check against
+numbers computed by OptMem itself.
+
+a block with no summary yet prints as its two halves, down to single memories
+if it has to, so wake always answers. it just answers longer.
+
+agent harnesses cut long command output, each in its own way, so the document
+goes out in parts of at most 500 lines (`part_lines`) and 20000 bytes
+(`part_bytes`). each part but the last ends with the command for the next one,
+and that command carries `t`, the number of memories the document was written
+at. a part as of `t` reads the first `t` memories and only the summaries that
+were saved before memory `t - 1` was, so every part of one document reads the
+same tree, however many notes and summaries land while the agent reads.
+
+with `wake_lines` at 8 and `part_lines` at 6, so it fits here:
+
+```text
+$ mnem wake
+Memory as of 18 memories, part 1 of 2, oldest first.
+#0-3 ci fills cache.r3dlust.com; deploys only through coeus; norn in report on oracle-1; phoebe pages on failed units and two-node probes
+#4-7 lab canaries deploys; vm test on x86_64-linux only; rust deps cached per Cargo.lock; one flake-update pr at a time
+#8-11 secrets: agenix by folder, rekey for new hosts; macs need coeus doctor --fix once; tailscale tag:fleet key; oracle-2 runs upstreamer
+#12-13 copyparty probed at files.r3dlust.com from two nodes; mnemosyne keeps every bank in one sqlite file with one writer
+#14 2026-12-01 mnem sends a note again under the same request id, so a retry never doubles it
+#15 2026-12-01 every part of a wake reads the summaries as of t, so a nap mid-read moves nothing
+Part 1 of 2 ends here. Read on: mnem wake 2 18
+
+$ mnem wake 2 18
+Memory as of 18 memories, part 2 of 2, oldest first.
+#16 2026-12-01 coeus pushes one summary per deploy to the phone and the desktop
+#17 2026-12-01 mnemosyned listens on 127.0.0.1:45732 unless told otherwise
+End of memory.
+
+Compress #16-17 into one line of at most 280 bytes. Keep the decisions, facts and lessons that still matter, leave out the rest, and add nothing that is not below.
+
+  #16 2026-12-01 coeus pushes one summary per deploy to the phone and the desktop
+  #17 2026-12-01 mnemosyned listens on 127.0.0.1:45732 unless told otherwise
+
+Save it: mnem nap 16-17 "<one line>"
+```
+
+every reply that asks for another command spells it out in full, starting
+with whatever `mnem` was run as. an agent that runs `./target/debug/mnem wake`
+is told to run `./target/debug/mnem wake 2 18`, so it never has to guess the
+path.
+
+## compressions
+
+nobody schedules compressions. the server hands them out with replies an
+agent was going to read anyway: the reply to a note, to a saved summary, to
+`mnem nap` with no arguments, and the last part of a wake. each of those can
+end with a compression prompt like the one above, for the first block that can
+be summarized right now and that no other agent holds.
+
+holding a block is a lease. when the server hands a block to an agent, it
+keeps that block from everyone else for 120 seconds (`--lease-seconds`), so
+agents working at once get different blocks, or none. saving the summary
+ends the lease and hands the agent the next one. a lease that runs out puts
+its block back up for grabs.
+
+leases are only a courtesy. any agent may save any block at any time, and the
+check that keeps the tree whole runs inside the transaction that saves the
+summary, so the first summary of a block wins and every later one is refused:
+
+```text
+$ mnem nap 0-1 "again"
+#0-1 already has a summary. Get the next block: mnem nap
+```
+
+a summary that came out wrong can be dropped with `mnem forget <block>`. that
+also drops every summary built on it or after it at its size and above, since
+those were written from it or have to wait for it again. the memories stay,
+and `mnem nap` hands the blocks out again.
+
+## parallel agents
+
+there is no lock for agents to take, because nothing they do needs one:
+
+- **one writer.** `mnemosyned` is the only process that opens the database.
+  every request runs under one mutex over the database and the leases, and
+  every write is one SQLite transaction (WAL, `synchronous = full`). the
+  server picks a memory's id inside that transaction, so a hundred notes from
+  four machines get a hundred dense ids, none twice and none skipped.
+- **retries write once.** `mnem note` sends a fresh request id with every
+  note. when no answer comes back, it sends the same note again under the same
+  id, three tries in all, and the server answers a known id with the memory it
+  already wrote. a note that reached the server before the connection dropped
+  is still saved exactly once.
+- **wake parts read a fixed snapshot.** every part names `t`, and the server
+  reads every part as of `t` memories, as described under [wake](#wake).
+  notes and summaries saved in the meantime change the next wake, never the
+  rest of this one.
+- **compressions go to one agent at a time.** leases split the work, and the
+  admission check settles any race the leases miss.
+
+every memory and summary also keeps the server's clock at the moment it was
+written and the hostname of the machine that sent it. those live in the
+database only. no reply prints them.
+
+## banks
+
+one server holds any number of memories, called banks. each bank has its own
+log, its own tree and its own settings. a bank name is 1 to 64 letters,
+digits, dots, dashes or underscores, and the default one is `default`.
+
+only `mnem init` creates a bank. every other command refuses a bank that
+doesn't exist, so a typo in `MNEMOSYNE_BANK` can't quietly start a second
+memory:
+
+```text
+$ MNEMOSYNE_BANK=demo mnem wake
+No memory is named demo. If that is the name you meant, create it: mnem init
+```
+
+## settings
+
+`mnem` finds its server and bank in the environment, then in
+`~/.config/mnemosyne/config.toml` (or `$XDG_CONFIG_HOME/mnemosyne/config.toml`),
+then in the defaults. an empty variable counts as unset.
+
+| setting | file key | default |
+|---|---|---|
+| `MNEMOSYNE_URL` | `url` | `http://127.0.0.1:45732` |
+| `MNEMOSYNE_BANK` | `bank` | `default` |
+
+```toml
+# ~/.config/mnemosyne/config.toml
+url = "http://100.101.102.103:45732"
+bank = "default"
+```
+
+any other key in the file is an error, so a misspelled `ulr` fails loudly
+instead of sending every note to localhost.
+
+each bank has four knobs, shown and set with `mnem config`:
+
+| knob | default | what it limits |
+|---|---|---|
+| `wake_lines` | 96 | lines the wake document aims for |
+| `entry_bytes` | 280 | bytes one memory or summary may take |
+| `part_bytes` | 20000 | bytes one printed part may take |
+| `part_lines` | 500 | lines one printed part may take |
+
+`entry_bytes` can go down but never above 280. an OptMem log record is 320
+bytes, and the id, the date and the separators take up to 40 of them, so
+anything longer couldn't be exported. a lower limit applies to new text only.
+memories already saved keep reading fine.
+
+`mnemosyned` takes three flags, each with an environment variable:
+
+| flag | variable | default |
+|---|---|---|
+| `--listen` | `MNEMOSYNE_LISTEN` | `127.0.0.1:45732` |
+| `--database` | `MNEMOSYNE_DATABASE` | none, required |
+| `--lease-seconds` | `MNEMOSYNE_LEASE_SECONDS` | 120 |
+
+the database is created on first start. it records its layout version, and a
+`mnemosyned` older than the database refuses to open it.
+
+## commands
+
+```bash
+# create the bank. run once per bank, from any machine
+mnem init
+
+# read the memory, every session, and follow it to the end
+mnem wake
+
+# read part 2 of the document written at 18 memories, as the previous part says
+mnem wake 2 18
+
+# save one memory, one line
+mnem note "deploys go through coeus; never nixos-rebuild switch on a server by hand"
+
+# get the next compression nobody else holds
+mnem nap
+
+# save the summary of a block
+mnem nap 0-1 "cache.r3dlust.com gets every release from ci; deploys go through coeus"
+
+# search every memory with a case-insensitive regex. it matches the whole
+# printed line, so dates and ids work too
+mnem recall 'coeus|canary'
+
+# open a block into its two halves
+mnem zoom 0-15
+
+# drop a bad summary and everything built on it or after it
+mnem forget 14-15
+
+# show the knobs, set some, and put them back to their defaults
+mnem config
+mnem config wake_lines=8 part_lines=6
+mnem config wake_lines= part_lines=
+
+# load an OptMem memory directory into an empty bank, or write one out
+mnem import tests/optmem/store
+mnem export ./exported
+```
+
+a note that fills a block hands out its compression right away:
+
+```text
+$ mnem note "deploys go through coeus; never nixos-rebuild switch on a server by hand"
+Saved as #1.
+
+Compress #0-1 into one line of at most 280 bytes. Keep the decisions, facts and lessons that still matter, leave out the rest, and add nothing that is not below.
+
+  #0 2026-12-01 the cache lives at cache.r3dlust.com, pushed by ci on every release
+  #1 2026-12-01 deploys go through coeus; never nixos-rebuild switch on a server by hand
+
+Save it: mnem nap 0-1 "<one line>"
+
+$ mnem nap
+Nothing left to compress.
+```
+
+that `Nothing left to compress.` is the lease at work. `0-1` is out with
+whoever ran the note, so asking again gets nothing until it's saved or the
+lease runs out.
+
+recall keeps the newest matches that fit in one part and says so when it
+drops older ones. zoom prints each half as its summary, its memory, or a hint
+to zoom further:
+
+```text
+$ mnem recall 'coeus|canary'
+#1 2026-12-01 deploys go through coeus; never nixos-rebuild switch on a server by hand
+#4 2026-12-01 lab is the canary: coeus deploys it first and stops the fleet if it dies
+#9 2026-12-01 each mac needs coeus doctor --fix once, for full disk access
+#16 2026-12-01 coeus pushes one summary per deploy to the phone and the desktop
+4 matches.
+
+$ mnem zoom 16-31
+#16-23 has no summary yet. Open it: mnem zoom 16-23
+```
+
+a reply that succeeds goes to stdout with exit status 0. a refusal goes to
+stderr with exit status 1, and says what to do instead. a server
+that can't be reached is a one-line `mnem: cannot reach the memory server at
+<url>: <why>`.
+
+the agent side is a few lines in whatever instructions it reads at startup (a
+`CLAUDE.md`, an `AGENTS.md`): run `mnem wake` before anything else and do what
+it prints, to the end, and run `mnem note` whenever something worth keeping
+happens. any reply that wants something done names the command for it.
+
+## optmem directories
+
+`mnem import <dir>` reads an OptMem memory directory and loads it into a bank
+that exists and is empty:
+
+- `LOG.txt`, one 320-byte record per memory (`#<id> <date> <text>`, padded
+  with spaces, ending in a newline). a partial record at the end, left by a
+  write that never finished, is skipped, as OptMem skips it.
+- `TREE/<size>`, one 288-byte record per summary of blocks of that size, in
+  order.
+- `config`, whose `WAKE_LINES`, `ENTRY_CHARS`, `PART_CHARS` and `PART_LINES`
+  become the bank's knobs.
+
+every id stays what it was. the whole import is one transaction, and a summary
+that doesn't fit the tree its memories form rolls all of it back.
+
+`mnem export <dir>` writes a bank out in the same layout, into a directory
+that is new or empty, with a `config` holding the bank's knobs. the layout is
+what OptMem writes, so OptMem can carry on from it. the tests take a memory
+OptMem itself built, import it, check that wake prints the same lines OptMem's
+wake prints, and export it back byte for byte.
+
+```text
+$ mnem init
+Created the memory optmem. Save a memory: mnem note "<one line>"
+$ mnem import tests/optmem/store
+Imported 200 memories and 197 summaries into optmem. Read it: mnem wake
+$ mnem export ./exported
+Exported 200 memories and 197 summaries to ./exported.
+```
+
+## http api
+
+`mnem` is a thin client, and anything that speaks http can do what it does.
+every route lives under `/v1/banks/{bank}`, and every reply is plain text
+written for the agent that reads it, except export's, which is JSON. a 2xx
+carries the reply, a 4xx a refusal that says what to run instead (404 for a
+bank that doesn't exist), and a 5xx a failure of the database.
+
+| method | path | body | reply |
+|---|---|---|---|
+| `PUT` | `/v1/banks/{bank}` | | 201 when created, 200 when it was already there |
+| `GET` | `/v1/banks/{bank}/wake?part=&t=` | | one part of the wake document, part 1 by default |
+| `POST` | `/v1/banks/{bank}/notes` | `{"text", "date", "request"}` | the memory's id, maybe a compression |
+| `GET` | `/v1/banks/{bank}/nap` | | the next compression nobody holds, if any |
+| `POST` | `/v1/banks/{bank}/naps` | `{"block", "text"}` | saved, and the next compression |
+| `GET` | `/v1/banks/{bank}/zoom?block=` | | the block's two halves |
+| `GET` | `/v1/banks/{bank}/recall?pattern=` | | the newest matching memories |
+| `POST` | `/v1/banks/{bank}/forget` | `{"block"}` | how many summaries went |
+| `GET` | `/v1/banks/{bank}/config` | | the knobs |
+| `POST` | `/v1/banks/{bank}/config` | `{"set": ["NAME=VALUE"]}` | the knobs after the settings |
+| `POST` | `/v1/banks/{bank}/import` | a dump | how much was imported |
+| `GET` | `/v1/banks/{bank}/export` | | a dump |
+| `GET` | `/healthz` | | `ok` |
+
+a note's `date` is `YYYY-MM-DD` and its `request` is a UUID, the id a retry
+repeats. a dump is `{"knobs", "memories": [{"date", "text"}], "summaries":
+[{"block", "text"}]}`, memories in id order and summaries by size, then
+position. an import body may be up to 512 MiB.
+
+two request headers say who's asking. `mnemosyne-program` is what the client
+was run as, and replies start every command they name with it (`mnem` when it
+is missing). `mnemosyne-source` is the machine, stored with everything it
+writes (`unknown` when it is missing).
+
+```text
+$ curl -i -X PUT http://127.0.0.1:45732/v1/banks/curly
+HTTP/1.1 201 Created
+content-type: text/plain; charset=utf-8
+content-length: 63
+date: Tue, 01 Dec 2026 19:33:35 GMT
+
+Created the memory curly. Save a memory: mnem note "<one line>"
+```
+
+## running it
+
+the flake exports `packages.default`, which holds both `mnem` and
+`mnemosyned`, and `nixosModules.default`, which runs the server:
+
+```nix
+# the machine that keeps the memory
+{ inputs, ... }:
+{
+  imports = [ inputs.mnemosyne.nixosModules.default ];
+
+  services.mnemosyne = {
+    enable = true;
+    address = "100.101.102.103"; # this machine's tailnet address
+    openFirewall = true;
+  };
+}
+```
+
+`services.mnemosyne` takes `address` (`127.0.0.1` by default), `port`
+(45732), `openFirewall` (off), `leaseSeconds` (120) and `package`. the
+module runs `mnemosyne.service` as a dynamic user with the usual systemd
+hardening, keeps the database at `/var/lib/mnemosyne/memory.sqlite`, readable
+by that user alone, and restarts it 5 seconds after a failure. on stop, the
+server finishes the requests in flight before it exits.
+
+every machine an agent runs on needs `mnem` and the server's address:
+
+```nix
+# every machine with an agent on it, nixos or nix-darwin
+{ inputs, pkgs, ... }:
+{
+  environment.systemPackages = [
+    inputs.mnemosyne.packages.${pkgs.stdenv.hostPlatform.system}.default
+  ];
+  environment.variables.MNEMOSYNE_URL = "http://100.101.102.103:45732";
+}
+```
+
+the module doesn't put `mnem` on the server's own path either, so add the
+package there too if an agent runs on it. without nix, `cargo build --release`
+gives you both binaries, and `mnemosyned --database memory.sqlite` is the whole
+setup.
+
+## sharp edges
+
+a few things mnemosyne leaves to you:
+
+- **there is no authentication.** anyone who can reach the port can read every
+  bank and write to any of them, over plain http. keep `mnemosyned` on
+  localhost or on a network you trust, like a tailnet, or put a proxy in front
+  of it that terminates TLS and checks who's asking.
+- **wake reads the summaries saved before the newest memory.** summaries
+  written after the last note show up in wake once the next note lands. until
+  then, wake prints those blocks as their halves, and can run past
+  `wake_lines` while it does.
+- **leases live in the server's memory.** a restart forgets them. the worst
+  that does is two agents writing the same summary, and the server refuses
+  the second one.
+- **dates come from the client.** a memory carries the local date of the
+  machine that wrote it, so two machines in different time zones can stamp
+  neighbouring memories a day apart. the order is the ids, never the dates.
+- **import goes into an empty bank only.** there is no merging two memories.
+  import into a new bank and point `MNEMOSYNE_BANK` at it.
+
+## file structure
+
+```text
+.
+├── .github/              # checks for every pull request, releases to the cache
+├── flake.nix             # the package, the nixos module, the checks and a dev shell
+├── nix/
+│   ├── package.nix       # the crane build, with the tests and clippy as checks
+│   ├── checks.nix        # the vm test, on linux only
+│   ├── test.nix          # the nixos module, booted in a vm and hammered from four shells
+│   └── modules/
+│       ├── common.nix    # services.mnemosyne's options
+│       └── nixos.nix     # mnemosyne.service
+├── src/
+│   ├── core/             # the memory model and every reply's text. no io
+│   ├── store.rs          # every bank in one SQLite database
+│   ├── lease.rs          # which compression is out with which agent
+│   ├── service.rs        # every operation, from request to reply text
+│   ├── server.rs         # the http routes
+│   ├── api.rs            # what goes over the wire
+│   ├── client.rs         # the http client mnem uses
+│   ├── optmem.rs         # OptMem's directory layout, read and written
+│   └── bin/
+│       ├── mnem.rs       # the cli
+│       └── mnemosyned.rs # the server
+└── tests/
+    ├── golden/           # cover, pending and paginate, as OptMem computes them
+    ├── optmem/           # a memory OptMem itself built, and how it wakes
+    ├── model.rs          # the tree, the blocks and the admission rules
+    ├── replies.rs        # every reply's exact text
+    ├── server.rs         # parallel notes, leases and stable parts, over http
+    └── optmem.rs         # import, wake and export through mnem
+```
+
+## releases
+
+every pull request builds every check on x86_64-linux, aarch64-linux and
+aarch64-darwin. the nixos vm test needs kvm, so it runs on x86_64-linux
+alone. its commits have to follow conventional commits. the version lives in
+`Cargo.toml`, and a pull request has to raise it unless it's labeled
+`no-release`.
+
+once a new version lands on `main`, ci builds mnemosyne for all three systems,
+pushes the builds to `https://cache.r3dlust.com` and tags the release. if a
+pull request already checked the exact tree that landed, the release reuses
+that run instead of checking it all again. a machine that would rather not
+compile mnemosyne can just use the cache:
+
+```nix
+nix.settings = {
+  substituters = [ "https://cache.r3dlust.com" ];
+  trusted-public-keys = [
+    "cache.r3dlust.com-1:Wdkf9mes2ued0P7C7CL3Jax1b4KPuJwQpM3h4G/Z+yI="
+  ];
+};
+```
+
+leave mnemosyne's own `nixpkgs` alone (no `inputs.nixpkgs.follows`), though.
+the cache holds the build of mnemosyne's exact inputs, and a different nixpkgs
+means a different build, which every machine then gets to compile for itself.
+
+## hacking on it
+
+```bash
+nix develop        # the toolchain, plus python for the fixture scripts
+cargo test         # the tests. the server ones run real servers on throwaway databases
+nix flake check    # the tests, clippy and the package, plus the vm test on linux
+```
+
+the server tests run the real http server on a random port over a temporary
+database and talk to it the way `mnem` does: parallel notes with retries,
+two agents fighting over a lease, and summaries saved halfway through someone
+else's wake. the numbers that decide what wake prints are checked against
+fixtures that OptMem's own functions computed (`tests/golden/generate.py`),
+and `tests/optmem/generate.py` has OptMem build a whole memory for the import
+test. it runs OptMem with `MEMORY_DIR` pointed at a fresh temporary directory,
+so regenerating it never touches a real memory.
+
+the vm test boots the module, sends 100 notes from four shells at once,
+checks that they got ids 0 to 99 with nothing lost or doubled, writes every
+summary, restarts the service and wakes through all of it.
+
+---
+
+your agents will now remember everything they're told, on every machine.
+whether they listen is a separate problem.
