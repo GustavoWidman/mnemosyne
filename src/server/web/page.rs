@@ -235,18 +235,14 @@ pub fn tree(
             p.empty { "This bank is empty. Agents fill it with " code { "mnem note" } "." }
         } @else {
             p.hint { "What " code { "mnem wake" } " prints now, oldest first. Open a summary to see the two halves it compresses." }
-            ol.lines.tree { (items(viewer, &bank, lines)) }
+            ol.lines.tree { (self::lines(viewer, &bank, lines)) }
         }
     };
     layout(bank.as_str(), Some(viewer), Some(bank.as_str()), body)
 }
 
-/// The halves of a block, for the tree to open in place.
+/// Lines of the tree, for a page or for a block the tree opens in place.
 pub fn lines(viewer: &Viewer, bank: &BankName, lines: &[Shown]) -> Markup {
-    items(viewer, bank, lines)
-}
-
-fn items(viewer: &Viewer, bank: &BankName, lines: &[Shown]) -> Markup {
     html! {
         @for shown in lines {
             (line(viewer, bank, shown))
