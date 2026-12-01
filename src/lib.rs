@@ -5,3 +5,4 @@
 //! with no IO.
 
 pub mod core;
+pub mod store;
