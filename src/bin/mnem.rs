@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use mnemosyne::api::BankName;
 use mnemosyne::client::{Answer, Client, Unreachable};
-use mnemosyne::core::plural;
+use mnemosyne::core::{self, Voice, plural};
 use mnemosyne::optmem;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -35,6 +35,9 @@ enum Command {
         part: Option<usize>,
         /// The document's mark, as the previous part names it.
         mark: Option<u64>,
+        /// Print every part in one output, for a hook that hands it to an agent at startup.
+        #[arg(long, conflicts_with_all = ["part", "mark"])]
+        all: bool,
     },
     /// Save one memory: one short line.
     Note {
@@ -59,6 +62,8 @@ enum Command {
     Forget { block: String },
     /// Show the memory's knobs, or set some: config NAME=VALUE ...
     Config { settings: Vec<String> },
+    /// Print how an agent uses the memory, for its CLAUDE.md or AGENTS.md.
+    Instructions,
     /// Load an OptMem memory directory into this memory, which must be empty.
     Import { dir: PathBuf },
     /// Write this memory as an OptMem memory directory, which must be new or empty.
@@ -93,6 +98,11 @@ fn main() -> ExitCode {
 }
 
 fn run(command: Command) -> Result<Option<Answer>, String> {
+    if let Command::Instructions = command {
+        let voice = Voice::Cli { program: program() };
+        println!("{}", core::instructions(&voice));
+        return Ok(None);
+    }
     let file = file()?;
     let setting = |name: &str, from_file: Option<String>, default: &str| {
         std::env::var(name)
@@ -112,7 +122,8 @@ fn run(command: Command) -> Result<Option<Answer>, String> {
 
     let answer = match command {
         Command::Init => client.init(),
-        Command::Wake { part, mark } => client.wake(part, mark),
+        Command::Wake { all: true, .. } => client.wake_all(),
+        Command::Wake { part, mark, .. } => client.wake(part, mark),
         Command::Note { text } => {
             let today = chrono::Local::now().date_naive().to_string();
             client.note(&text, &today, Uuid::now_v7())
@@ -126,6 +137,7 @@ fn run(command: Command) -> Result<Option<Answer>, String> {
         Command::Zoom { block } => client.zoom(&block),
         Command::Forget { block } => client.forget(&block),
         Command::Config { settings } => client.config(&settings),
+        Command::Instructions => unreachable!("instructions need no server"),
         Command::Import { dir } => client.import(&optmem::read(&dir)?),
         Command::Export { dir } => return export(&client, &dir).map_err(unreachable)?,
     };
