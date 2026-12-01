@@ -48,8 +48,8 @@ CREATE TABLE summaries (
 ) STRICT;
 ";
 
-/// Who wrote a row and when: the server's clock in unix milliseconds, and the machine the
-/// client named.
+/// Who wrote a row and when: the server's clock in unix milliseconds, and who the server let in
+/// to write it.
 #[derive(Clone, Copy, Debug)]
 pub struct Stamp<'a> {
     pub at: i64,
