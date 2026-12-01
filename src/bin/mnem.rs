@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use mnemosyne::api::BankName;
 use mnemosyne::client::{Answer, Client, Unreachable};
+use mnemosyne::core::plural;
 use mnemosyne::optmem;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -140,9 +141,9 @@ fn export(client: &Client, dir: &Path) -> Result<Result<Option<Answer>, String>,
     };
     Ok(optmem::write(dir, &dump).map(|()| {
         println!(
-            "Exported {} memories and {} summaries to {}.",
-            dump.memories.len(),
-            dump.summaries.len(),
+            "Exported {} and {} to {}.",
+            plural(dump.memories.len() as u64, "memory", "memories"),
+            plural(dump.summaries.len() as u64, "summary", "summaries"),
             dir.display()
         );
         None
