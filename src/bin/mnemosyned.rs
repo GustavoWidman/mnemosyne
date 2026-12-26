@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use mnemosyne::auth::{self, Access, Gate, Names, Password, Tokens, Whois};
+use mnemosyne::clock;
 use mnemosyne::server::{self, Certificate};
 use mnemosyne::service::Service;
 
@@ -163,6 +164,7 @@ fn gate(args: &Args) -> Result<Gate, String> {
 
 #[tokio::main]
 async fn serve(args: Args) -> Result<(), String> {
+    clock::check()?;
     let gate = Arc::new(gate(&args)?);
     let certificate = match (&args.certificate, &args.certificate_key) {
         (Some(cert), Some(key)) => Some(Certificate::load(cert, key)?),

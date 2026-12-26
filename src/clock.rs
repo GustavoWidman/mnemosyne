@@ -2,9 +2,21 @@
 //! one log never run backwards however many machines write to it.
 
 use jiff::Timestamp;
+use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 
 use crate::core::Date;
+
+/// Fails when `TZ` names a time zone this machine does not know, which every date would
+/// otherwise take for UTC.
+pub fn check() -> Result<(), String> {
+    match std::env::var("TZ") {
+        Ok(name) if !name.is_empty() => TimeZone::try_system()
+            .map(|_| ())
+            .map_err(|error| format!("the time zone TZ={name}: {error}")),
+        _ => Ok(()),
+    }
+}
 
 /// Now, in unix milliseconds.
 pub fn now() -> i64 {
@@ -13,13 +25,13 @@ pub fn now() -> i64 {
 
 /// The day it was at `at`, a time in unix milliseconds.
 pub fn day(at: i64) -> Date {
-    let day = zoned(at).date();
+    let day = local(at).date();
     Date::new(day.year() as u16, day.month() as u8, day.day() as u8).expect("a calendar day")
 }
 
 /// `at` as `2026-12-01 14:05`.
 pub fn minute(at: i64) -> String {
-    zoned(at).strftime("%Y-%m-%d %H:%M").to_string()
+    local(at).strftime("%Y-%m-%d %H:%M").to_string()
 }
 
 /// How long ago `at` was, in one unit: `now`, `5 min ago`, `3 h ago`, `2 days ago`.
@@ -33,10 +45,9 @@ pub fn ago(at: i64, now: i64) -> String {
     }
 }
 
-fn zoned(at: i64) -> jiff::Zoned {
+fn local(at: i64) -> DateTime {
     // the years a Date holds, well inside what jiff can count
     let at = at.clamp(0, 253_000_000_000_000);
-    Timestamp::from_millisecond(at)
-        .expect("a time within range")
-        .to_zoned(TimeZone::system())
+    let at = Timestamp::from_millisecond(at).expect("a time within range");
+    TimeZone::system().to_datetime(at)
 }

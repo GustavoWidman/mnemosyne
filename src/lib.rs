@@ -7,7 +7,7 @@
 pub mod api;
 pub mod auth;
 pub mod client;
-mod clock;
+pub mod clock;
 pub mod core;
 pub mod identity;
 mod lease;

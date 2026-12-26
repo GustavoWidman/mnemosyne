@@ -165,7 +165,7 @@ pub fn wake(client: &Client) -> String {
 
 /// The day a memory saved now is dated.
 pub fn today() -> String {
-    jiff::Zoned::now().date().to_string()
+    jiff::ZonedDateTime::now().date().to_string()
 }
 
 /// Who wrote each memory of every bank, in order.

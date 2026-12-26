@@ -102,8 +102,16 @@ in
         assert sorted(texts) == sorted(expected), texts
 
     with subtest("memories are dated in the server's time zone"):
-        today = machine.succeed("TZ=Pacific/Kiritimati date +%F").strip()
-        assert memories[-1][1] == today, (memories[-1], today)
+        there = "TZ=Pacific/Kiritimati date '+%F %H:%M'"
+        before = machine.succeed(there).strip()
+        assert before[:13] != machine.succeed("date -u '+%F %H'").strip(), before
+        saved = re.search(r"Saved as #(\d+)", machine.succeed("mnem note 'what time is it here'"))
+        assert saved
+        told = machine.succeed(f"mnem zoom {saved.group(1)}")
+        times = re.findall(r"\d{4}-\d\d-\d\d \d\d:\d\d", told)
+        after = machine.succeed(there).strip()
+        assert any(before <= time <= after for time in times), (before, times, after)
+        total += 1
 
     with subtest("an agent hears what another one saved, and not what it saved itself"):
         a, b = ("MNEMOSYNE_SESSION=" + name for name in "ab")
