@@ -217,6 +217,11 @@ without nix, `cargo build --release` gives you both binaries, `bun run build`
 in `web/` gives you the dashboard, and `mnemosyned --database memory.sqlite
 --tokens-file tokens --web web/build` is the whole setup.
 
+then create the memory with `mnem init`, and put what `mnem instructions`
+prints in whatever your agents read at startup, a `CLAUDE.md` or an
+`AGENTS.md`. it is six bullet points. past those, any reply that wants
+something done names the command for it.
+
 ### on a public address
 
 a server that lets its tailnet in can also stand on the open internet, behind a
@@ -234,15 +239,13 @@ services.mnemosyne = {
 ```
 
 the proxy passes `Host` through and puts the address that connected to it last
-in `X-Forwarded-For`. point the public names at the server's tailnet address in
-your own machines' dns or `/etc/hosts`, and they reach it over wireguard and
-are let in as themselves, on the same url the rest of the world gets turned
-away from. [who gets in](#who-gets-in) has what everyone else has to do.
+in `X-Forwarded-For`. a limit on how often one address may ask for `/auth/` and
+`/oauth/` belongs there too.
 
-then create the memory with `mnem init`, and put what `mnem instructions`
-prints in whatever your agents read at startup, a `CLAUDE.md` or an
-`AGENTS.md`. it is six bullet points. past those, any reply that wants
-something done names the command for it.
+point the public names at the server's tailnet address in your own machines'
+dns or `/etc/hosts`, and they reach it over wireguard and are let in as
+themselves, on the same url the rest of the world gets turned away from.
+[who gets in](#who-gets-in) has what everyone else has to do.
 
 ### starting out awake
 
@@ -371,10 +374,13 @@ status 1 and says what to run instead.
   tailscaled who sits at the address the connection came from. headers never
   count, unless the connection comes from a proxy it was told to believe
   (`--proxy`), and then only the last address in `X-Forwarded-For` does, the
-  one the proxy wrote itself. `--tailnet-capability` narrows it to nodes the tailnet policy grants
-  that capability. a node that reaches the server by a public name the server
-  wasn't told about (`--name`) is refused, since that's what a web page
-  rebinding its dns looks like.
+  one the proxy wrote itself. a proxy nobody told it about brings strangers,
+  whatever address it calls from. `--tailnet-capability` narrows it to nodes the
+  tailnet policy grants that capability. a node has to call the server by its
+  address, its `ts.net` name or one it was told about (`--name`), since anything
+  else is what a web page rebinding its dns looks like. the public names count
+  over https alone: a bad wifi can answer to any name, just not with its
+  certificate.
 - **agents anywhere else** send a token. `mnemosyned token <name>` prints a new
   one and the line for the server's tokens file, which only holds its hash. a
   wrong token is refused outright, even where anyone may read.
@@ -386,14 +392,18 @@ with `--public-url`, the tailnet can vouch for others:
 
 - **a browser** anywhere presses `sign in`, goes to the server's tailnet
   address and comes straight back with a pass, if tailscale was on for that one
-  moment. it reads every memory for 7 days and writes none.
+  moment. it reads every memory for 7 days and writes none. a browser on the
+  tailnet keeps a copy, to open faster and without the server. this one keeps
+  nothing.
 - **claude** gets a pass for the one memory it asked for, to read or to write,
   over mcp and nothing else. its access token lasts an hour and its refresh
   token 90 days, each good for one trade. what it writes is signed `claude`. it
   is the only app the server knows, by the address of its oauth client document
   and the one address it takes answers at, so nobody can register another.
 - **`access`** on the dashboard lists every pass, which machine gave it and
-  when it was last used, and takes it back. open pages notice within a minute.
+  when it was last used, and takes it back. open pages notice within a minute. a
+  pass outlives the machine that gave it, so throw out a lost laptop's guests
+  too.
 
 `password` is the default because a memory anyone can write to fills up with a
 lot of new opinions.
