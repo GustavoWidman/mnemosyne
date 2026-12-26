@@ -94,12 +94,17 @@ fn etag(dir: &Path, path: &str, encoding: Option<&str>) -> Option<HeaderValue> {
     HeaderValue::from_str(hash.trim()).ok()
 }
 
-/// What a page may do beyond its own policy, which is a meta tag in `index.html`.
+/// Everything a page runs, shows and asks comes from the server. Svelte sets styles in the markup.
+const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+    font-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; \
+    base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+/// Holds every page to [`POLICY`].
 async fn guard(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     for (name, value) in [
-        (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+        (header::CONTENT_SECURITY_POLICY, POLICY),
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ] {
