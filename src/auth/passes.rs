@@ -10,6 +10,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 
 use super::token::{digest, secret};
 use crate::api::BankName;
+use crate::store::own;
 
 const MINUTE: i64 = 60 * 1000;
 const DAY: i64 = 24 * 60 * MINUTE;
@@ -40,6 +41,7 @@ CREATE TABLE IF NOT EXISTS keys (
     refreshes INTEGER NOT NULL,
     parent BLOB,
     used INTEGER,
+    reached INTEGER NOT NULL DEFAULT 0,
     ends INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS keys_by_pass ON keys (pass);
@@ -91,7 +93,7 @@ type Result<T> = rusqlite::Result<T>;
 impl Passes {
     /// Opens the database at `path`, creating it when missing.
     pub fn open(path: &Path) -> Result<Self> {
-        let db = Connection::open(path)?;
+        let db = own(path)?;
         db.pragma_update(None, "journal_mode", "wal")?;
         db.pragma_update(None, "foreign_keys", "on")?;
         db.execute_batch(SCHEMA)?;
@@ -132,8 +134,7 @@ impl Passes {
         let Some(pass) = found.query_row(params![hash, now], pass).optional()? else {
             return Ok(None);
         };
-        db.prepare_cached("UPDATE keys SET used = ?2 WHERE hash = ?1 AND used IS NULL")?
-            .execute(params![hash, now])?;
+        reach(&db, &hash, now)?;
         db.prepare_cached("UPDATE passes SET seen = ?2 WHERE id = ?1 AND seen < ?2 - ?3")?
             .execute(params![pass.id, now, MINUTE])?;
         Ok(Some(pass))
@@ -141,15 +142,17 @@ impl Passes {
 
     /// Trades the refresh token `refresh` of the app `name` for a new pair. One that was traded
     /// before is taken again as long as nobody used what it gave, since the answer may have got
-    /// lost. After that somebody holds a stolen copy, and the pass ends.
+    /// lost. After that somebody holds a stolen copy, and the pass ends. So it does when both of
+    /// two answers to one token come back to be traded.
     pub fn trade(&self, refresh: &str, name: &str, now: i64) -> Result<Option<(Pass, Keys)>> {
         let hash = digest(refresh);
         self.change(now, |tx| {
             let traded = tx
                 .query_row(
                     &format!(
-                        "SELECT used, EXISTS (SELECT 1 FROM keys AS next
-                             WHERE next.parent = keys.hash AND next.used IS NOT NULL), {}
+                        "SELECT used, reached, EXISTS (SELECT 1 FROM keys AS twin
+                             WHERE twin.parent = keys.parent AND twin.hash != keys.hash
+                                 AND twin.refreshes AND twin.used IS NOT NULL), {}
                          JOIN keys ON keys.pass = passes.id
                          WHERE keys.hash = ?1 AND keys.refreshes AND app = ?2",
                         PASS.strip_prefix("SELECT ").expect("a query")
@@ -157,24 +160,20 @@ impl Passes {
                     params![hash, name],
                     |row| {
                         let used: Option<i64> = row.get(0)?;
-                        Ok((used, row.get::<_, bool>(1)?, pass_at(row, 2)?))
+                        let again = row.get(1)? && used.is_some_and(|at| now - at > TWICE);
+                        Ok((again || row.get(2)?, pass_at(row, 3)?))
                     },
                 )
                 .optional()?;
-            let Some((used, reached, pass)) = traded else {
+            let Some((stolen, pass)) = traded else {
                 return Ok(None);
             };
-            if reached && used.is_some_and(|at| now - at > TWICE) {
-                eprintln!(
-                    "mnemosyned: {name} sent a refresh token it had already traded; its pass ends"
-                );
+            if stolen {
+                eprintln!("mnemosyned: two hold a refresh token of {name}; its pass ends");
                 tx.execute("DELETE FROM passes WHERE id = ?1", [pass.id])?;
                 return Ok(None);
             }
-            tx.execute(
-                "UPDATE keys SET used = coalesce(used, ?2) WHERE hash = ?1",
-                params![hash, now],
-            )?;
+            reach(tx, &hash, now)?;
             let keys = pair(tx, pass.id, Some(hash), now)?;
             Ok(Some((pass, keys)))
         })
@@ -222,6 +221,21 @@ impl Passes {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+/// Notes that the key `hash` is in use, and with it that the answer that brought it arrived. The
+/// token that was traded for it keeps that, since an access token is gone within the hour.
+fn reach(db: &Connection, hash: &[u8; 32], now: i64) -> Result<()> {
+    let first = db
+        .prepare_cached("UPDATE keys SET used = ?2 WHERE hash = ?1 AND used IS NULL")?
+        .execute(params![hash, now])?;
+    if first == 1 {
+        db.execute(
+            "UPDATE keys SET reached = 1 WHERE hash = (SELECT parent FROM keys WHERE hash = ?1)",
+            [hash],
+        )?;
+    }
+    Ok(())
 }
 
 /// Drops the keys that ended, and the passes left with none.
