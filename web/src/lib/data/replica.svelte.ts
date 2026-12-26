@@ -26,17 +26,17 @@ export class Replica {
 	private saving: number | undefined;
 	private beat = Date.now();
 	private closed = new AbortController();
+	/** Told what a delivery changed, or nothing when the whole bank is another. */
+	onchange: ((change?: Change) => void) | undefined;
 
-	constructor(
-		readonly name: string,
-		private changed: (bank: Bank, change: Change) => void
-	) {}
+	constructor(readonly name: string) {}
 
+	/** Starts, and resolves once there is a bank to show or a reason there is none. */
 	async open() {
 		const copy = await kept(this.name);
 		if (this.closed.signal.aborted) return;
-		if (copy && !this.bank) this.replace(copy);
-		void this.follow();
+		if (copy) this.replace(copy);
+		const followed = this.follow();
 
 		const signal = this.closed.signal;
 		addEventListener('online', () => void this.follow(), { signal });
@@ -47,6 +47,7 @@ export class Replica {
 			if (slept) void this.follow();
 		}, 5000);
 		signal.addEventListener('abort', () => clearInterval(tick));
+		if (!copy) await followed;
 	}
 
 	close() {
@@ -107,6 +108,7 @@ export class Replica {
 	private replace(all: Rows) {
 		this.bank = new Bank(all);
 		this.mark = all.mark;
+		this.onchange?.();
 	}
 	private take(news: Rows) {
 		this.here();
@@ -114,7 +116,7 @@ export class Replica {
 		else if (news.mark > this.bank.mark) {
 			const change = this.bank.apply(news);
 			this.mark = news.mark;
-			this.changed(this.bank, change);
+			this.onchange?.(change);
 		} else return;
 		clearTimeout(this.saving);
 		this.saving = window.setTimeout(() => void keep(this.bank!.rows()), SETTLED);
