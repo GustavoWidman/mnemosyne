@@ -265,15 +265,19 @@
 
 	/* what one presses is under the thumb, and the bar with every hit stays in sight */
 	.upright aside {
-		inset: 0 26px calc(60px + env(safe-area-inset-bottom)) 0;
+		inset: env(safe-area-inset-top) 26px calc(60px + env(safe-area-inset-bottom)) 0;
 		width: auto;
-		padding-top: calc(8px + env(safe-area-inset-top));
+		padding-top: 8px;
 	}
-	.under {
+	.under > :global(*) {
 		visibility: hidden;
 	}
+	/* installed on an iPhone, only what is solid and held to the top is spared the status bar's blur */
 	.cap {
+		position: sticky;
+		top: 0;
 		flex: none;
+		background: var(--ground);
 	}
 	footer {
 		flex: none;
