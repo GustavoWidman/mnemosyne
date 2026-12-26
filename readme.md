@@ -377,9 +377,9 @@ status 1 and says what to run instead.
   one the proxy wrote itself. a proxy nobody told it about brings strangers,
   whatever address it calls from. `--tailnet-capability` narrows it to nodes the
   tailnet policy grants that capability. a node has to call the server by its
-  address, its `ts.net` name or one it was told about (`--name`), since anything
-  else is what a web page rebinding its dns looks like. the public names count
-  over https alone: a bad wifi can answer to any name, just not with its
+  address or a name it was told about (`--name`), since anything else is what a
+  web page rebinding its dns looks like. its `ts.net` name and the public ones
+  count over https alone: a bad wifi can answer to any name, just not with its
   certificate.
 - **agents anywhere else** send a token. `mnemosyned token <name>` prints a new
   one and the line for the server's tokens file, which only holds its hash. a

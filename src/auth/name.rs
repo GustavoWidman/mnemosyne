@@ -9,8 +9,8 @@ use axum::http::{HeaderMap, header};
 
 use super::Denied;
 
-/// The names the server answers to, beside those no web page can have: addresses, `localhost`,
-/// and names under `ts.net`, which only tailscale hands out.
+/// The names the server answers to, beside those no web page can have: addresses and `localhost`,
+/// and over https names under `ts.net`, which only tailscale hands out certificates for.
 #[derive(Clone, Debug, Default)]
 pub struct Names {
     any: Vec<String>,
@@ -19,7 +19,8 @@ pub struct Names {
 
 impl Names {
     /// `any` counts over plain http too, and `https` over https alone. A network whose dns lies
-    /// can put a page of its own at any name, but not with the name's certificate.
+    /// can put a page of its own at any name, one under `ts.net` included, but not with the
+    /// name's certificate.
     pub fn new(any: Vec<String>, https: Vec<String>) -> Self {
         Self { any, https }
     }
@@ -34,11 +35,8 @@ impl Names {
         let host = without_port(host);
         let name = host.trim_end_matches('.').to_ascii_lowercase();
         let known = |names: &[String]| names.iter().any(|own| own.eq_ignore_ascii_case(&name));
-        let own = name.parse::<IpAddr>().is_ok()
-            || name == "localhost"
-            || name.ends_with(".ts.net")
-            || known(&self.any);
-        match (own, known(&self.https)) {
+        let own = name.parse::<IpAddr>().is_ok() || name == "localhost" || known(&self.any);
+        match (own, name.ends_with(".ts.net") || known(&self.https)) {
             (true, _) => None,
             (false, true) if https => None,
             (false, true) => Some(Denied::Plain(host.to_owned())),

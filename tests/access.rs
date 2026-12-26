@@ -245,7 +245,6 @@ async fn a_node_is_let_in_only_by_a_name_that_is_the_servers() {
         "100.64.0.9:45732",
         "[fd7a:115c:a1e0::9]:45732",
         "localhost:45732",
-        "oracle.tail1234.ts.net",
         "memory.lan",
     ] {
         let let_in = gate.admit(from, &headers(&[("host", own)]), Op::Read).await;
@@ -264,10 +263,13 @@ async fn a_node_is_let_in_only_by_a_name_that_is_the_servers() {
     }
 
     // a network whose dns lies can answer to a public name, but not over https
+    for name in ["oracle.tail1234.ts.net", "memory.example.com"] {
+        let named = headers(&[("host", name)]);
+        assert!(gate.admit(https, &named, Op::Read).await.is_ok(), "{name}");
+        let denied = gate.admit(from, &named, Op::Read).await.unwrap_err();
+        assert_eq!(denied, auth::Denied::Plain(name.to_owned()));
+    }
     let public = headers(&[("host", "memory.example.com:443")]);
-    assert!(gate.admit(https, &public, Op::Read).await.is_ok());
-    let denied = gate.admit(from, &public, Op::Read).await.unwrap_err();
-    assert_eq!(denied, auth::Denied::Plain("memory.example.com".to_owned()));
     let proxy: SocketAddr = "127.0.0.1:50000".parse().unwrap();
     for (proto, let_in) in [("https", true), ("http", false)] {
         let mut proxied = public.clone();
