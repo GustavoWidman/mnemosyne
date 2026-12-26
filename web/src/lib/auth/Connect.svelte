@@ -27,15 +27,15 @@
 				<b>{host}</b> asks for the memory <b>{bank}</b>. say yes only if you just sent it here.
 			</p>
 			<div>
-				<button class="go" disabled={busy} onclick={() => answer('read')}>it may read</button>
-				<button class="go" disabled={busy} onclick={() => answer('write')}>read and write</button>
+				<button class="go" disabled={busy} onclick={() => answer('read')}>to read</button>
+				<button class="go" disabled={busy} onclick={() => answer('write')}>to read and write</button>
 			</div>
 			<p><button class="link" disabled={busy} onclick={() => answer(null)}>no</button></p>
 			<p role="alert">{refused}</p>
 		{:else if location.origin === tailnet}
-			<p>only a machine on the tailnet can say.</p>
+			<p>only a machine on the tailnet can answer.</p>
 		{:else}
-			<p>your tailnet has to say. turn tailscale on first.</p>
+			<p>turn tailscale on to answer.</p>
 			<div><a class="go" href="{tailnet}/-/connect{query}">go on</a></div>
 		{/if}
 	</Page>
