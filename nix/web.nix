@@ -2,6 +2,7 @@
   lib,
   stdenv,
   bun2nix,
+  mesa,
   mnemosyne,
   nodejs,
   playwright-driver,
@@ -117,6 +118,8 @@ let
               MNEMOSYNE_WEB = web;
               PLAYWRIGHT_BROWSERS_PATH = playwright-driver.browsers;
               PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "1";
+              # WebKit opens no page without an EGL display, and a sandbox has no graphics driver
+              __EGL_VENDOR_LIBRARY_FILENAMES = "${mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
             });
       };
 
