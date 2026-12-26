@@ -203,7 +203,9 @@ in
 
     with subtest("the dashboard is served to a browser, and its missing files are not"):
         page = public.succeed(f"curl -sf {API}/default")
-        script = re.search(r'src="(/_app/immutable/[^"]+[.]js)"', page).group(1)
+        found = re.search(r'src="(/_app/immutable/[^"]+[.]js)"', page)
+        assert found, page
+        script = found.group(1)
         head = public.succeed(f"curl -sf --compressed -D - -o /dev/null {API}{script}")
         assert "immutable" in head and "content-encoding: br" in head, head
         public.fail(f"curl -sf {API}/_app/immutable/gone.js")
