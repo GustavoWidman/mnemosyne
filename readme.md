@@ -112,8 +112,8 @@ codex on server in shop:
 - **a retry writes once.** every note carries a request id. when the answer
   gets lost on the way back, `mnem` sends the same note again and gets the same
   memory.
-- **the server may be away.** `mnem` then keeps the note on its own machine,
-  says so, and the next command that gets through delivers it with the time it
+- **the server may be away,** or your laptop off its tailnet. `mnem` then keeps
+  the note on its own machine, says so, and the next command that gets through delivers it with the time it
   was written. `mnem wake` prints the last document that machine read, and how
   old it is.
 
@@ -217,6 +217,28 @@ without nix, `cargo build --release` gives you both binaries, `bun run build`
 in `web/` gives you the dashboard, and `mnemosyned --database memory.sqlite
 --tokens-file tokens --web web/build` is the whole setup.
 
+### on a public address
+
+a server that lets its tailnet in can also stand on the open internet, behind a
+reverse proxy on the same machine:
+
+```nix
+services.mnemosyne = {
+  access = "tailnet";
+  addresses = [ "100.101.102.103" "127.0.0.1" ];
+  proxies = [ "127.0.0.1" ];                   # who may say where a caller is from
+  publicUrl = "https://memory.example.com";    # the dashboard
+  mcpUrl = "https://mcp.example.com";          # what apps connect to, if it's another name
+  tailnetUrl = "https://oracle.tail1234.ts.net:45732"; # where the tailnet lets others in
+};
+```
+
+the proxy passes `Host` through and puts the address that connected to it last
+in `X-Forwarded-For`. point the public names at the server's tailnet address in
+your own machines' dns or `/etc/hosts`, and they reach it over wireguard and
+are let in as themselves, on the same url the rest of the world gets turned
+away from. [who gets in](#who-gets-in) has what everyone else has to do.
+
 then create the memory with `mnem init`, and put what `mnem instructions`
 prints in whatever your agents read at startup, a `CLAUDE.md` or an
 `AGENTS.md`. it is six bullet points. past those, any reply that wants
@@ -256,6 +278,14 @@ url and a token:
 claude mcp add --transport http mnemosyne http://100.101.102.103:45732/mcp/default \
   --header "Authorization: Bearer $MNEMOSYNE_TOKEN" --scope local
 ```
+
+an app that runs in somebody's cloud has no token and is on no tailnet. on a
+[public address](#on-a-public-address) it gets in by oauth: add
+`https://mcp.example.com/mcp/default` as a custom connector in claude, and
+claude sends you to a page that asks whether it may read the memory, or read
+and write it. the page only takes an answer from a machine on the tailnet. an
+agent that reads your mail can be talked into things by your mail, so `to read`
+is the first button.
 
 the tools are `wake`, `note`, `news`, `nap`, `recall` and `zoom`. each runs the
 same code as the `mnem` command of its name and answers the same text, with the
@@ -338,9 +368,10 @@ status 1 and says what to run instead.
 | `public` | anyone reads, writing takes a token or a session | the same |
 
 - **tailnet nodes** need no credential. the server asks the machine's own
-  tailscaled who sits at the address the connection came from, and headers
-  never count, so a request through a proxy is off the tailnet whatever it
-  claims. `--tailnet-capability` narrows it to nodes the tailnet policy grants
+  tailscaled who sits at the address the connection came from. headers never
+  count, unless the connection comes from a proxy it was told to believe
+  (`--proxy`), and then only the last address in `X-Forwarded-For` does, the
+  one the proxy wrote itself. `--tailnet-capability` narrows it to nodes the tailnet policy grants
   that capability. a node that reaches the server by a public name the server
   wasn't told about (`--name`) is refused, since that's what a web page
   rebinding its dns looks like.
@@ -350,6 +381,19 @@ status 1 and says what to run instead.
 - **people** sign in on the dashboard with the password whose argon2id hash
   `mnemosyned password-hash` printed. a session lasts 7 days. five wrong
   passwords in a minute turn every attempt away until the minute is over.
+
+with `--public-url`, the tailnet can vouch for others:
+
+- **a browser** anywhere presses `sign in`, goes to the server's tailnet
+  address and comes straight back with a pass, if tailscale was on for that one
+  moment. it reads every memory for 7 days and writes none.
+- **claude** gets a pass for the one memory it asked for, to read or to write,
+  over mcp and nothing else. its access token lasts an hour and its refresh
+  token 90 days, each good for one trade. what it writes is signed `claude`. it
+  is the only app the server knows, by the address of its oauth client document
+  and the one address it takes answers at, so nobody can register another.
+- **`access`** on the dashboard lists every pass, which machine gave it and
+  when it was last used, and takes it back. open pages notice within a minute.
 
 `password` is the default because a memory anyone can write to fills up with a
 lot of new opinions.
@@ -409,14 +453,18 @@ a few things mnemosyne leaves to you:
 - **without a certificate it speaks plain http.** tokens and the password cross
   the network as they are unless something wraps them. on a tailnet, wireguard
   does. anywhere else, set `certificate` or put a proxy in front.
-- **access is all or nothing per server.** whoever gets in reads or writes
-  every bank. a memory that needs other people kept out goes on a server of its
+- **access is all or nothing per server.** a node, a token or the password
+  reads and writes every bank, and only an app's pass is for one. a memory that needs other people kept out goes on a server of its
   own.
 - **a memory can't be deleted.** `forget` only drops summaries. don't let an
   agent save a secret, because every other agent will read it out loud for
   years.
-- **a restart signs every browser out** and forgets who holds which
-  compression. tokens and the password hash are read once at start, so a new
+- **whoever can run a program next to the proxy is on the tailnet.** the server
+  believes connections from the proxy's address, and it can't tell the proxy
+  from anything else on that machine.
+- **a restart ends every session** that began with the password, and forgets who holds which
+  compression. passes outlive it, in a database beside the memory's that holds
+  only their hashes. tokens and the password hash are read once at start, so a new
   token takes a restart too.
 - **there is no merging two memories.** import goes into an empty bank. load
   the second one into a bank of its own and point `MNEMOSYNE_BANK` at it.
@@ -433,7 +481,7 @@ a few things mnemosyne leaves to you:
 ├── nix/
 │   ├── package.nix       # both binaries, with the tests and clippy as checks
 │   ├── web.nix           # the dashboard, with its tests and budgets as checks
-│   ├── test.nix          # the nixos module in two vms, hammered from four shells
+│   ├── test.nix          # the nixos module in three vms, hammered from four shells
 │   └── modules/          # services.mnemosyne
 ├── src/
 │   ├── core/             # the memory model and every reply's text. no io
@@ -441,9 +489,9 @@ a few things mnemosyne leaves to you:
 │   ├── service.rs        # every operation, from request to reply text
 │   ├── lease.rs          # which compression is out with which agent
 │   ├── sessions.rs       # what each session has read, and who is at work
-│   ├── auth/             # who may read and write
+│   ├── auth/             # who may read and write, and who lets them
 │   ├── api.rs            # what goes over the wire
-│   ├── server/           # the listener with its tls, the live stream, the page
+│   ├── server/           # the listener with its tls, the sign-in, the live stream, the page
 │   ├── mcp.rs            # the mcp tools
 │   ├── client.rs         # the http client mnem uses
 │   ├── identity.rs       # which agent runs mnem, and in which repository
