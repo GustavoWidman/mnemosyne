@@ -60,6 +60,7 @@ export class Sentences {
 		const { bank, scale, t, bands, upright, now } = frame;
 		const words = frame.words.join(' ');
 		const fresh: Sentence[] = [];
+		const laid: { sentence: Sentence; spot: Spot; end: number }[] = [];
 		for (let level = 0; level < bank.levels; level++) {
 			const size = 2 ** level;
 			const width = scale * size;
@@ -90,28 +91,30 @@ export class Sentences {
 				sentence.seen = now;
 				if (sentence.words !== words) this.write(sentence, frame, span, words);
 				const spot = upright
-					? this.under(frame, sentence, level, a, a + width, c)
+					? this.under(frame, level, a, a + width, c)
 					: this.along(frame, level, a, width, c, d);
 				this.set(sentence, frame, span, spot);
 				if (upright) this.cut(sentence, spot.width, d - c);
-				sentence.el.style.transform = `translate(${this.snap(spot.left)}px, ${this.snap(spot.top)}px)`;
+				laid.push({ sentence, spot, end: a + width });
 			}
 		}
 		if (upright) this.measure();
+		for (const { sentence, spot, end } of laid) {
+			const top = upright ? stay(spot.top, end, sentence.height) : spot.top;
+			sentence.el.style.transform = `translate(${this.snap(spot.left)}px, ${this.snap(top)}px)`;
+		}
 		return this.fade(fresh, now);
 	}
 
-	/** The spot in the upright picture: one column, and the text stays in view with its block. */
-	private under(frame: Frame, sentence: Sentence, level: number, a: number, b: number, c: number) {
+	/** The spot in the upright picture: one column. {@link stay} says how far down its text is. */
+	private under(frame: Frame, level: number, a: number, b: number, c: number) {
 		const { line } = COLUMN_TYPE;
 		const full = Math.floor((b - a - 12 - (level ? 17 : 34)) / line);
-		const lines = Math.max(1, full);
-		const height = sentence.height || Math.min(b - a, lines * line + 30);
 		return {
 			left: c + PAD,
-			top: Math.max(a, Math.min(0, b - height - 4)) + 6,
+			top: a,
 			width: column(frame.cross, frame.bank.levels) - PAD * 2,
-			lines,
+			lines: Math.max(1, full),
 			mode: full < 1 ? 'bare' : 'column',
 			type: COLUMN_TYPE
 		} satisfies Spot;
@@ -212,6 +215,12 @@ export class Sentences {
 		return fading;
 	}
 }
+
+/**
+ * Where text of `height` goes in an upright block from `a` to `b`: at its top, or as far down as it
+ * takes to stay in view. It needs the height the text came to, or it ends outside its block.
+ */
+const stay = (a: number, b: number, height: number) => Math.max(a, Math.min(0, b - height - 4)) + 6;
 
 /** Where a block with none above it starts: at the edge, or beside the seams when upright. */
 function reach({ upright, reading, bank }: Frame) {
