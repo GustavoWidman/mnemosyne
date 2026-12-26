@@ -30,6 +30,18 @@ in
           services.mnemosyne.tokensFile, services.mnemosyne.passwordHashFile or both.
         '';
       }
+      {
+        assertion = cfg.publicUrl != null -> cfg.tailnetUrl != null && lib.hasPrefix "tailnet" cfg.access;
+        message = ''
+          services.mnemosyne.publicUrl lets others in by the word of a tailnet node: set
+          services.mnemosyne.tailnetUrl to where nodes reach the server, and an access that
+          lets them in, "tailnet" or "tailnet-or-password".
+        '';
+      }
+      {
+        assertion = cfg.mcpUrl != null -> cfg.publicUrl != null;
+        message = "services.mnemosyne.mcpUrl needs services.mnemosyne.publicUrl.";
+      }
     ];
 
     networking.firewall.allowedTCPPorts = lib.optional cfg.openFirewall cfg.port;

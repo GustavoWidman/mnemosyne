@@ -68,13 +68,49 @@ in
       '';
     };
 
+    proxies = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [ "127.0.0.1" ];
+      description = ''
+        Addresses of the reverse proxies to believe about who calls. Whoever one of them puts
+        last in `X-Forwarded-For` is the caller, and is on the tailnet if that address is. A
+        program that runs where such a proxy does can say it is anyone.
+      '';
+    };
+
+    publicUrl = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "https://memory.example.com";
+      description = ''
+        The dashboard's public address. With it, a browser or an app off the tailnet gets in
+        once someone on the tailnet lets it: a browser to read for a week, an app to use one
+        memory over MCP. Needs `tailnetUrl`, and an `access` that lets the tailnet in.
+      '';
+    };
+
+    mcpUrl = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "https://mcp.example.com";
+      description = "The public address apps use for MCP, when it is not `publicUrl`.";
+    };
+
+    tailnetUrl = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "https://oracle.tail1234.ts.net:45732";
+      description = "The address only the tailnet reaches, where others are let in.";
+    };
+
     names = mkOption {
       type = types.listOf types.str;
       default = [ ];
       example = [ "memory.example.com" ];
       description = ''
-        Public names tailnet nodes may reach the server by. Its addresses, names with no dot
-        and names under ts.net need no mention.
+        Public names tailnet nodes may reach the server by. Its addresses, names with no dot,
+        names under ts.net and those in `publicUrl` and `mcpUrl` need no mention.
       '';
     };
 
@@ -192,6 +228,20 @@ in
       "--name"
       name
     ]) cfg.names
+    ++ lib.concatMap (proxy: [
+      "--proxy"
+      proxy
+    ]) cfg.proxies
+    ++ lib.optionals (cfg.publicUrl != null) [
+      "--public-url"
+      cfg.publicUrl
+      "--tailnet-url"
+      cfg.tailnetUrl
+    ]
+    ++ lib.optionals (cfg.mcpUrl != null) [
+      "--mcp-url"
+      cfg.mcpUrl
+    ]
     ++ lib.optionals (cfg.certificate != null) [
       "--certificate"
       cfg.certificate.cert

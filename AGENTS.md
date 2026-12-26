@@ -6,7 +6,7 @@ notes for coding agents working in this repository. the readme explains what mne
 
 - `cargo test`, `cargo clippy --all-targets -- --deny warnings` and `cargo fmt --check` for anything under `src/` or `tests/`.
 - in `web/`: `bun run check`, `bun run test` and `bun run lint`, then `nix develop -c e2e`, which opens the page in a chromium desktop and a webkit phone on a real server.
-- `nix flake check` runs all of it. on linux it also boots a nixos vm with the module, a server behind a fake tailscaled and one that speaks tls.
+- `nix flake check` runs all of it. on linux it also boots a nixos vm with the module, one that speaks tls, and one with a public address beside a fake tailscaled.
 
 ci runs `nix flake check` on x86_64 linux and everything but the vm and the browsers on the other two systems. a pull request that changes no rust dependency reuses main's build of them, and one that does compiles them all again.
 
