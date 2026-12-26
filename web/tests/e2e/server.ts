@@ -1,10 +1,12 @@
 /**
  * A mnemosyned of each worker's own over the built page, holding the bank of `scripts/demo.ts`.
- * Anyone may read it, and a token or the password `demo` lets one write.
+ * Anyone may read it, and a token or the password `demo` lets one write. A {@link Tailnet} is
+ * one that a laptop's word lets others in to.
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createWeb, request, type Server as Web } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -28,19 +30,20 @@ export class Server {
 	private process: ChildProcess | undefined;
 
 	private constructor(
-		private dir: string,
-		private port: number,
-		private token: string
+		readonly dir: string,
+		readonly port: number,
+		private token: string,
+		private access: string[]
 	) {}
 
-	static async start() {
+	static async start(access = ['--access', 'public']) {
 		const dir = mkdtempSync(join(tmpdir(), 'mnemosyne-e2e-'));
 		const lines = execFileSync(MNEMOSYNED, ['token', 'e2e'], { encoding: 'utf8' }).split('\n');
 		const [token, entry] = lines.filter((line) => line && !line.endsWith(':'));
 		writeFileSync(join(dir, 'tokens'), `${entry}\n`);
 		const hash = execFileSync(MNEMOSYNED, ['password-hash'], { input: PASSWORD });
 		writeFileSync(join(dir, 'password'), hash);
-		const server = new Server(dir, await freePort(), token!);
+		const server = new Server(dir, await freePort(), token!, access);
 		await server.up();
 		await server.fill('default', demo);
 		return server;
@@ -59,7 +62,7 @@ export class Server {
 			join(this.dir, file)
 		]);
 		const listen = ['--listen', `127.0.0.1:${this.port}`];
-		this.process = spawn(MNEMOSYNED, [...listen, '--access', 'public', '--web', BUILD, ...args], {
+		this.process = spawn(MNEMOSYNED, [...listen, ...this.access, '--web', BUILD, ...args], {
 			stdio: ['ignore', 'ignore', 'inherit']
 		});
 		for (let tries = 0; ; tries++) {
@@ -100,11 +103,59 @@ export class Server {
 	}
 }
 
+/**
+ * A server on a tailnet, by two addresses. Whoever comes by `site` is anyone, and whoever comes by
+ * `tailnet` is the laptop.
+ */
+export class Tailnet {
+	private constructor(
+		readonly site: string,
+		readonly tailnet: string,
+		private server: Server,
+		private others: { close(): void }[]
+	) {}
+
+	static async start() {
+		const ports = [await freePort(), await freePort()];
+		const [site, tailnet] = ports.map((port) => `http://127.0.0.1:${port}`) as [string, string];
+		const dir = mkdtempSync(join(tmpdir(), 'mnemosyne-tailnet-'));
+		const socket = join(dir, 'tailscaled.sock');
+		const node = JSON.stringify({ Node: { Name: 'laptop.tail0000.ts.net.' } });
+		const tailscaled = createWeb((_, response) => response.end(node)).listen(socket);
+		const server = await Server.start([
+			...['--access', 'tailnet-or-password', '--tailscale-socket', socket],
+			...['--proxy', '127.0.0.1', '--public-url', site, '--tailnet-url', tailnet]
+		]);
+		const proxies = ['203.0.113.7', '100.64.0.1'].map((caller, i) =>
+			proxy(caller, server.port).listen(ports[i], '127.0.0.1')
+		);
+		return new Tailnet(site, tailnet, server, [tailscaled, ...proxies]);
+	}
+	async remove() {
+		await this.server.remove();
+		for (const other of this.others) other.close();
+	}
+}
+/** What stands in front of the server at `port` and says that `caller` calls. */
+const proxy = (caller: string, port: number): Web =>
+	createWeb((incoming, outgoing) => {
+		const { method, url: path } = incoming;
+		const headers = { ...incoming.headers, 'x-forwarded-for': caller };
+		const passed = request({ host: '127.0.0.1', port, method, path, headers }, (answer) => {
+			outgoing.writeHead(answer.statusCode!, answer.headers);
+			answer.pipe(outgoing);
+		});
+		passed.on('error', () => outgoing.destroy());
+		outgoing.on('close', () => passed.destroy());
+		incoming.pipe(passed);
+	});
+
 type Fixtures = {
 	/** Opens `path` and waits until there is something to read. */
 	open: (path?: string) => Promise<Page>;
 	/** A server for this test alone, which it may stop or write to. */
 	own: Server;
+	tailnet: Tailnet;
 };
 export const test = base.extend<Fixtures, { server: Server }>({
 	server: [
@@ -119,6 +170,11 @@ export const test = base.extend<Fixtures, { server: Server }>({
 		const server = await Server.start();
 		await use(server);
 		await server.remove();
+	},
+	tailnet: async ({}, use) => {
+		const tailnet = await Tailnet.start();
+		await use(tailnet);
+		await tailnet.remove();
 	},
 	open: async ({ page, server }, use) => {
 		const errors: string[] = [];

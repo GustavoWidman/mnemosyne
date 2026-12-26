@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { bankOf } from '#lib/address.ts';
+	import { ACCESS, bankOf } from '#lib/address.ts';
 	import type { BankRow, Hello } from '#lib/data/wire.ts';
 	import type { Desk } from '#lib/desk.svelte.ts';
 	import Cap from './Cap.svelte';
@@ -105,6 +105,8 @@
 		<button class="ctl session" onclick={signOut}>sign out</button>
 	{:else if hello?.password && !hello.writes}
 		<button class="ctl session" onclick={signIn}>sign in</button>
+	{:else if hello?.node}
+		<a class="ctl session" href={ACCESS}>access</a>
 	{/if}
 {/snippet}
 {#snippet now()}

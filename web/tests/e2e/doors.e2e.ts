@@ -1,0 +1,81 @@
+import { expect, test } from './server.ts';
+
+const CALLBACK = 'https://claude.ai/api/mcp/auth_callback';
+
+/** The address claude sends someone to, to be let in to `default`. */
+const request = (site: string) =>
+	`${site}/oauth/authorize?${new URLSearchParams({
+		response_type: 'code',
+		client_id: 'https://claude.ai/oauth/mcp-oauth-client-metadata',
+		redirect_uri: CALLBACK,
+		code_challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+		code_challenge_method: 'S256',
+		resource: `${site}/mcp/default`,
+		scope: 'read write',
+		state: 'some-state'
+	})}`;
+
+test('off the tailnet one signs in through it, reads, and signs out', async ({ page, tailnet }) => {
+	await page.goto(tailnet.site);
+	await expect(page.getByRole('heading', { name: 'mnemosyne' })).toBeVisible();
+	await page.getByRole('link', { name: 'sign in with it' }).click();
+	await expect(page).toHaveURL(`${tailnet.site}/`);
+	await expect(page.locator('.sentence[data-on]').first()).toBeVisible();
+	await expect(page.getByRole('link', { name: 'access' })).toHaveCount(0);
+	await page.reload();
+	await expect(page.locator('.sentence[data-on]').first()).toBeVisible();
+	const upright = await page.getByRole('button', { name: 'sign out' }).isHidden();
+	if (upright) await page.getByRole('button', { name: 'now', exact: true }).click();
+	await page.getByRole('button', { name: 'sign out' }).click();
+	await expect(page.getByRole('link', { name: 'sign in with it' })).toBeVisible();
+});
+
+test('someone on the tailnet lets an app in, and shows it out', async ({ page, tailnet }) => {
+	const answers: URL[] = [];
+	await page.route(`${CALLBACK}*`, (route) => {
+		answers.push(new URL(route.request().url()));
+		return route.fulfill({ body: 'connected' });
+	});
+
+	await page.goto(request(tailnet.site));
+	await expect(page.getByRole('heading', { name: 'let claude in?' })).toBeVisible();
+	await expect(page.getByRole('button')).toHaveCount(0);
+	await page.getByRole('link', { name: 'go on' }).click();
+	await expect(page.getByText('claude.ai asks for the memory default')).toBeVisible();
+	expect(page.url()).toContain(tailnet.tailnet);
+	await page.getByRole('button', { name: 'no', exact: true }).click();
+	await expect(page.getByText('connected')).toBeVisible();
+	expect(answers.at(-1)!.searchParams.get('error')).toBe('access_denied');
+
+	await page.goto(request(tailnet.site));
+	await page.getByRole('link', { name: 'go on' }).click();
+	await page.getByRole('button', { name: 'it may read' }).click();
+	await expect(page.getByText('connected')).toBeVisible();
+	const { searchParams: answer } = answers.at(-1)!;
+	expect(answer.get('state')).toBe('some-state');
+
+	const form = {
+		grant_type: 'authorization_code',
+		client_id: 'https://claude.ai/oauth/mcp-oauth-client-metadata',
+		code: answer.get('code')!,
+		code_verifier: 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'
+	};
+	const traded = await page.request.post(`${tailnet.site}/oauth/token`, { form });
+	expect(await traded.json()).toMatchObject({ scope: 'read', token_type: 'Bearer' });
+
+	await page.goto(`${tailnet.tailnet}/-/access`);
+	const row = page.getByRole('listitem').filter({ hasText: 'claude' });
+	await expect(row).toContainText('reads default');
+	await expect(row).toContainText('let in by laptop');
+	await row.getByRole('button', { name: 'remove' }).click();
+	await expect(page.getByText('nobody but the tailnet.')).toBeVisible();
+	await page.getByRole('link', { name: 'back to the memory' }).click();
+	await expect(page.locator('.sentence[data-on]').first()).toBeVisible();
+});
+
+test('a question that does not hold up is not asked', async ({ page, tailnet }) => {
+	const evil = request(tailnet.site).replace('claude.ai%2Fapi', 'evil.example.org%2Fapi');
+	await page.goto(`${tailnet.tailnet}/-/connect?${evil.split('?')[1]}`);
+	await expect(page.getByRole('alert')).toContainText('evil.example.org');
+	await expect(page.getByRole('button')).toHaveCount(0);
+});
