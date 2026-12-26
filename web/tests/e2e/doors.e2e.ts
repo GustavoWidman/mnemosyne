@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { expect, test } from './server.ts';
 
 const CALLBACK = 'https://claude.ai/api/mcp/auth_callback';
@@ -30,6 +31,37 @@ test('off the tailnet one signs in through it, reads, and signs out', async ({ p
 	await expect(page.getByRole('link', { name: 'sign in with it' })).toBeVisible();
 });
 
+/** How many memories the browser holds a copy of. */
+const copies = (page: Page) =>
+	page.evaluate(
+		() =>
+			new Promise<number>((done) => {
+				const request = indexedDB.open('banks', 1);
+				request.onupgradeneeded = () => request.result.createObjectStore('banks');
+				request.onsuccess = () => {
+					const store = request.result.transaction('banks').objectStore('banks');
+					const count = store.count();
+					count.onsuccess = () => done(count.result);
+				};
+			})
+	);
+
+test('a browser keeps a copy on the tailnet, and none when it had to sign in', async ({
+	page,
+	tailnet
+}) => {
+	await page.goto(tailnet.tailnet);
+	await expect(page.locator('.sentence[data-on]').first()).toBeVisible();
+	await expect.poll(() => copies(page)).toBe(1);
+
+	await page.goto(tailnet.site);
+	await page.getByRole('link', { name: 'sign in with it' }).click();
+	await expect(page.locator('.sentence[data-on]').first()).toBeVisible();
+	// longer than it takes one to be written
+	await page.waitForTimeout(2500);
+	expect(await copies(page)).toBe(0);
+});
+
 test('someone on the tailnet lets an app in, and shows it out', async ({ page, tailnet }) => {
 	const answers: URL[] = [];
 	await page.route(`${CALLBACK}*`, (route) => {
@@ -42,6 +74,7 @@ test('someone on the tailnet lets an app in, and shows it out', async ({ page, t
 	await expect(page.getByRole('button')).toHaveCount(0);
 	await page.getByRole('link', { name: 'go on' }).click();
 	await expect(page.getByText('claude.ai asks for the memory default')).toBeVisible();
+	await expect(page.getByRole('button', { name: 'to read', exact: true })).toBeDisabled();
 	expect(page.url()).toContain(tailnet.tailnet);
 	await page.getByRole('button', { name: 'no', exact: true }).click();
 	await expect(page.getByText('connected')).toBeVisible();

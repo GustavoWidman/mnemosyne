@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import * as server from '#lib/data/server.ts';
 	import Page from './Page.svelte';
 
@@ -6,8 +7,23 @@
 	const query = location.search;
 	const asked = server.asked(query);
 
+	/** How long the page is in front before it takes an answer. */
+	const LOOK = 1000;
+
 	let refused = $state('');
-	let busy = $state(false);
+	let busy = $state(true);
+	let looked: number | undefined;
+
+	/** Lets one read the question first: another page may have opened this one under a double click. */
+	function look() {
+		busy = true;
+		clearTimeout(looked);
+		looked = window.setTimeout(() => (busy = false), LOOK);
+	}
+	onMount(() => {
+		look();
+		return () => clearTimeout(looked);
+	});
 
 	async function answer(allow: 'read' | 'write' | null) {
 		busy = true;
@@ -19,6 +35,8 @@
 		}
 	}
 </script>
+
+<svelte:window onfocus={look} />
 
 {#await asked then { app, host, bank, node, tailnet }}
 	<Page title="let {app} in?">
