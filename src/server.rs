@@ -29,7 +29,7 @@ pub use listener::Certificate;
 use listener::Listener;
 
 use crate::api::{self, BankName, Rows, WakeQuery};
-use crate::auth::{self, Denied, Gate, Guest, Line, Op, Principal, SignIn};
+use crate::auth::{self, Denied, Gate, Guest, Line, Op, Principal, SignIn, bearer};
 use crate::core::{Origin, Part, Voice};
 use crate::mcp::{self, Visit};
 use crate::service::{Caller, Failure, Service};
@@ -87,7 +87,8 @@ pub fn router(service: Arc<Service>, gate: Arc<Gate>, web: Option<&std::path::Pa
             "/v1/banks/{bank}/import",
             post(import).layer(DefaultBodyLimit::max(IMPORT_BYTES)),
         )
-        .route("/mcp/{bank}", tools)
+        .route("/mcp/{bank}", tools.clone())
+        .route("/mcp/{bank}/", tools)
         .route("/v1/{*path}", any(|| async { StatusCode::NOT_FOUND }));
     match web {
         Some(dir) => api.merge(site::site(dir)),
@@ -198,6 +199,10 @@ async fn visit(
         }
     };
     let (mut parts, body) = request.into_parts();
+    // no page makes a browser send a token, so a request with one says nothing by its origin
+    if bearer(&parts.headers).is_some() {
+        parts.headers.remove(header::ORIGIN);
+    }
     let headers = &parts.headers;
     let guest = app.gate.meet(line(&parts), headers, Some(&bank)).await;
     let principal = match guest.may(Op::Read) {
