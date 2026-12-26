@@ -36,7 +36,9 @@ jobs:
           fi
           python3 .github/scripts/version.py commits --base "$BASE_SHA" --head "$HEAD_SHA"
 
-  # of these runners, only x86_64-linux has kvm, which the nixos vm test needs
+  # Every system agents and servers run on. Of these runners only x86_64-linux has KVM, which
+  # the NixOS VM test needs, and the browsers' tests of the dashboard run there too: what they
+  # look at is the same everywhere.
   nix:
     name: nix ${{ matrix.system }}
     if: github.event_name == 'pull_request' || inputs.nix
@@ -52,9 +54,11 @@ jobs:
           - system: aarch64-linux
             runner: ubuntu-24.04-arm
             vm: false
+            skip: '[ "nixos" "web-e2e" ]'
           - system: aarch64-darwin
             runner: macos-15
             vm: false
+            skip: '[ ]'
     steps:
       - uses: actions/checkout@v5
       - name: Enable KVM
@@ -85,13 +89,14 @@ jobs:
         run: .github/scripts/deps-cache import "${{ steps.deps.outputs.path }}"
       - if: matrix.vm
         run: nix flake check --print-build-logs
-      - name: Build every check but the vm test
+      - name: Build every check but the skipped ones
         if: ${{ !matrix.vm }}
         env:
           SYSTEM: ${{ matrix.system }}
+          SKIP: ${{ matrix.skip }}
         run: |
           names=$(nix eval --raw ".#checks.$SYSTEM" \
-            --apply 'checks: toString (builtins.attrNames (removeAttrs checks [ "nixos" ]))')
+            --apply "checks: toString (builtins.attrNames (removeAttrs checks $SKIP))")
           set --
           for name in $names; do set -- "$@" ".#checks.$SYSTEM.$name"; done
           nix build --print-build-logs "$@"
