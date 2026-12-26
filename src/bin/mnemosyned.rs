@@ -67,6 +67,10 @@ struct Args {
     #[arg(long = "name", env = "MNEMOSYNE_NAMES", value_delimiter = ',')]
     names: Vec<String>,
 
+    /// The built dashboard to serve at /. Without it, the server has none.
+    #[arg(long, env = "MNEMOSYNE_WEB")]
+    web: Option<PathBuf>,
+
     /// The app capability the tailnet policy must grant a node toward this one, such as
     /// example.com/cap/mnemosyne. Without it, every tailnet node is let in.
     #[arg(long, env = "MNEMOSYNE_TAILNET_CAPABILITY")]
@@ -186,9 +190,20 @@ async fn serve(args: Args) -> Result<(), String> {
             .expect("every mode has a name")
             .get_name()
     );
-    server::serve(listeners, certificate, Arc::new(service), gate, stopped())
-        .await
-        .map_err(|error| error.to_string())
+    let web = args.web.as_deref();
+    if let Some(dir) = web.filter(|dir| !dir.join("index.html").is_file()) {
+        return Err(format!("{} holds no index.html", dir.display()));
+    }
+    server::serve(
+        listeners,
+        certificate,
+        Arc::new(service),
+        gate,
+        web,
+        stopped(),
+    )
+    .await
+    .map_err(|error| error.to_string())
 }
 
 async fn stopped() {

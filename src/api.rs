@@ -6,6 +6,7 @@
 //!
 //! | Method | Path                    | Body       | Reply                                      |
 //! |--------|-------------------------|------------|--------------------------------------------|
+//! | GET    | `/v1/hello`             |            | JSON: who asks and what it may do, [`Hello`] |
 //! | GET    | `/v1/banks`             |            | JSON: every bank, as [`BankRow`]s          |
 //! | PUT    | `/v1/banks/{bank}`      |            | 201 created, 200 already there             |
 //! | GET    | `…/wake`                |            | the wake document, see [`WakeQuery`]       |
@@ -62,6 +63,20 @@ pub struct Note {
     /// When it was written, in unix milliseconds, if the client had to keep it for a while.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<i64>,
+}
+
+/// Who a browser is to the server, in `GET /v1/hello`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    pub version: String,
+    pub reads: bool,
+    pub writes: bool,
+    /// Whether the server takes a password at `/auth/login`.
+    pub password: bool,
+    /// Whether it was let in by a session, which it can end at `/auth/logout`.
+    pub session: bool,
+    /// Why it may not read, when it may not.
+    pub refusal: Option<String>,
 }
 
 /// Signing in with the server's password.
