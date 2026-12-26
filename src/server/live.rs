@@ -33,7 +33,7 @@ pub async fn live(
 ) -> Result<Response, Response> {
     let principal = meet(&parts, &app).await.may(Op::Read).map_err(denied)?;
     let leaves = matches!(principal, Principal::Session | Principal::Browser);
-    let voice = caller(&parts, &principal).voice;
+    let voice = caller(&parts, &principal, false).voice;
     let service = Arc::clone(&app.service);
     let resumed = parts
         .headers
