@@ -1,15 +1,18 @@
 import type { Bank, Origin } from './bank.ts';
 
 /**
- * A search as it is typed: words, `by:` a machine or an agent, `in:` a project. A line matches
- * when it has all of them, in any order, whatever their case.
+ * A search as it is typed: words, `by:` a machine or an agent, `in:` a project, with quotes around
+ * a name that has spaces. A line matches when it has all of them, in any order, whatever their
+ * case.
  */
 export type Search = { words: string[]; by: string[]; in: string[] };
 
+const TERM = /(?:by|in):"[^"]*"?|\S+/g;
+
 export function parse(query: string): Search {
 	const search: Search = { words: [], by: [], in: [] };
-	for (const term of query.toLowerCase().split(/\s+/).filter(Boolean)) {
-		const [, kind, value] = /^(by|in):(.*)$/.exec(term) ?? [];
+	for (const term of query.toLowerCase().match(TERM) ?? []) {
+		const [, kind, value] = /^(by|in):"?([^"]*)/.exec(term) ?? [];
 		if (kind === undefined) search.words.push(term);
 		else if (value) search[kind as 'by' | 'in'].push(value);
 	}
@@ -47,7 +50,10 @@ export function find(bank: Bank, search: Search): number[][] {
 	return out;
 }
 
-/** One name and how many memories carry it. */
+export const term = (kind: 'by' | 'in', name: string) =>
+	`${kind}:${/\s/.test(name) ? `"${name}"` : name}`.toLowerCase();
+
+/** One name, the term that searches for it, and how many memories carry it. */
 export type Facet = { term: string; name: string; count: number };
 
 /** Every project, machine and agent, the busiest first. */
@@ -59,7 +65,7 @@ export function facets(bank: Bank): Record<'projects' | 'machines' | 'agents', F
 			if (name) names.set(name, (names.get(name) ?? 0) + 1);
 		}
 		return [...names]
-			.map(([name, count]) => ({ term: `${kind}:${name.toLowerCase()}`, name, count }))
+			.map(([name, count]) => ({ term: term(kind, name), name, count }))
 			.sort((a, b) => b.count - a.count);
 	};
 	return {

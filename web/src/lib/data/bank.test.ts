@@ -3,7 +3,7 @@ import { Bank } from './bank.ts';
 import { facets, find, parse } from './search.ts';
 import type { Rows } from './wire.ts';
 
-const knobs = { wake_lines: 96, entry_bytes: 280 };
+const knobs = { wake_lines: 96, entry_bytes: 280, part_bytes: 20_000, part_lines: 500 };
 const LAB = 1;
 const PHONE = 2;
 

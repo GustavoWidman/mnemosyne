@@ -7,7 +7,12 @@ export type MemoryRow = [number, string, number | null, number, string];
 /** `[first memory, size, at, origin, text]`. One with no text was forgotten. */
 export type SummaryRow = [number, number, number | null, number, string | null];
 
-export type Knobs = { wake_lines: number; entry_bytes: number };
+export type Knobs = {
+	wake_lines: number;
+	entry_bytes: number;
+	part_bytes: number;
+	part_lines: number;
+};
 
 /** What a bank gained past a mark, or all of it. */
 export type Rows = {
