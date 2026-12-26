@@ -51,6 +51,53 @@ in
       };
   });
 
+  # behind a proxy on loopback, who is whoever curl says it is, and beside a tailscaled that
+  # knows one laptop
+  nodes.tailnet = {
+    imports = [
+      (server "tailnet" (_: {
+        proxies = [ "127.0.0.1" ];
+        publicUrl = "https://memory.example.com";
+        mcpUrl = "https://mcp.example.com";
+        tailnetUrl = "https://server.tail0000.ts.net:45732";
+        tailscaleSocket = "/run/tailscaled-fake/tailscaled.sock";
+      }))
+      (
+        { pkgs, ... }:
+        {
+          systemd.services.tailscaled-fake = {
+            wantedBy = [ "multi-user.target" ];
+            before = [ "mnemosyne.service" ];
+            serviceConfig = {
+              RuntimeDirectory = "tailscaled-fake";
+              # anyone may ask tailscaled
+              UMask = "0000";
+              ExecStart = "${pkgs.python3}/bin/python3 ${pkgs.writeText "tailscaled.py" ''
+                import http.server
+                import socketserver
+
+                LAPTOP = b'{"Node": {"Name": "laptop.tail0000.ts.net."}}'
+
+                class Whois(http.server.BaseHTTPRequestHandler):
+                    def do_GET(self):
+                        known = self.path.endswith("whois?addr=100.64.0.1")
+                        self.send_response(200 if known else 404)
+                        self.end_headers()
+                        self.wfile.write(LAPTOP if known else b"")
+
+                    def address_string(self):
+                        return "local"
+
+                path = "/run/tailscaled-fake/tailscaled.sock"
+                socketserver.ThreadingUnixStreamServer(path, Whois).serve_forever()
+              ''}";
+            };
+          };
+        }
+      )
+    ];
+  };
+
   testScript = { nodes, ... }: ''
     import json
     import re
@@ -75,7 +122,7 @@ in
     JSON = "-H 'content-type: application/json'"
 
     start_all()
-    for server in (machine, public):
+    for server in (machine, public, tailnet):
         server.wait_for_unit("mnemosyne.service")
         server.wait_for_open_port(45732)
 
@@ -208,6 +255,46 @@ in
         assert "written with a token" in read, read
         refused = public.fail("env -u MNEMOSYNE_TOKEN mnem note 'anonymous' 2>&1")
         assert "MNEMOSYNE_TOKEN" in refused, refused
+
+    with subtest("off the tailnet one gets in once the laptop lets it"):
+        def call(caller: str, path: str, *more: str) -> str:
+            return tailnet.succeed(
+                f"curl -sf -H 'x-forwarded-for: {caller}' {' '.join(more)} '{API}{path}'"
+            )
+
+        tailnet.wait_for_file("/run/tailscaled-fake/tailscaled.sock")
+        laptop, anyone = "100.64.0.1", "100.64.0.1, 203.0.113.7"
+        call(laptop, "/v1/banks/default", "-X PUT")
+        rows = "/v1/banks/default/rows"
+        call(laptop, rows)
+        tailnet.fail(f"curl -sf -H 'x-forwarded-for: {anyone}' {API}{rows}")
+        tailnet.fail(f"curl -sf {API}{rows}")
+
+        def there(head: str) -> str:
+            return re.search(r"(?mi)^location: https://[^/]+(\S+)", head).group(1)
+
+        def cookie(head: str, name: str) -> str:
+            found = re.search(rf"(?mi)^set-cookie: (__Host-{name}=[^;]+); .*Secure", head)
+            assert found, head
+            return found.group(1)
+
+        entered = call(anyone, "/auth/enter", "-i")
+        passed = call(laptop, there(entered), "-i")
+        secret = cookie(entered, "mnemosyne_enter")
+        back = call(anyone, there(passed), "-i", f"-H 'cookie: {secret}'")
+        kept = cookie(back, "mnemosyne_pass")
+        call(anyone, rows, f"-H 'cookie: {kept}'")
+        assert "laptop" in call(laptop, "/auth/passes")
+
+        tailnet.succeed("systemctl restart mnemosyne.service")
+        tailnet.wait_for_open_port(45732)
+        call(anyone, rows, f"-H 'cookie: {kept}'")
+        modes = tailnet.succeed("stat -c %a /var/lib/private/mnemosyne/*.passes*").split()
+        assert modes and set(modes) == {"600"}, modes
+
+        head = tailnet.fail(f"curl -si --fail-with-body -H 'x-forwarded-for: {anyone}' {API}/mcp/default")
+        metadata = "https://mcp.example.com/.well-known/oauth-protected-resource/mcp/default"
+        assert f'resource_metadata="{metadata}"' in head, head
 
     with subtest("the dashboard is served to a browser, and its missing files are not"):
         page = public.succeed(f"curl -sf {API}/default")
