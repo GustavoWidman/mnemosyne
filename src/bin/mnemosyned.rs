@@ -65,8 +65,8 @@ struct Args {
     #[arg(long, env = "MNEMOSYNE_CERTIFICATE_KEY", requires = "certificate")]
     certificate_key: Option<PathBuf>,
 
-    /// A public name tailnet nodes may reach the server by, such as memory.example.com. Its
-    /// addresses, names with no dot and names under ts.net need no mention.
+    /// Another name tailnet nodes may reach the server by, such as memory.example.com. Its
+    /// addresses, names under ts.net and those in the addresses below need no mention.
     #[arg(long = "name", env = "MNEMOSYNE_NAMES", value_delimiter = ',')]
     names: Vec<String>,
 
@@ -184,10 +184,9 @@ fn gate(args: &Args) -> Result<Gate, String> {
         capability: args.tailnet_capability.clone(),
     };
     let doors = doors(args)?;
-    let mut names = args.names.clone();
-    names.extend(doors.iter().flat_map(|doors| doors.addresses.names()));
-    let gate = Gate::new(args.access, tokens, password, whois, Names::new(names))
-        .behind(args.proxies.clone());
+    let public = doors.iter().flat_map(|doors| doors.addresses.names());
+    let names = Names::new(args.names.clone(), public.collect());
+    let gate = Gate::new(args.access, tokens, password, whois, names).behind(args.proxies.clone());
     Ok(match doors {
         Some(doors) => gate.with_doors(doors),
         None => gate,

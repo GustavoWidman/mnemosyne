@@ -7,26 +7,43 @@ use std::net::IpAddr;
 
 use axum::http::{HeaderMap, header};
 
-/// The public names the server answers to, beside those no web page can have: addresses, names
-/// with no dot, and names under `ts.net`, which only tailscale hands out.
+use super::Denied;
+
+/// The names the server answers to, beside those no web page can have: addresses, `localhost`,
+/// and names under `ts.net`, which only tailscale hands out.
 #[derive(Clone, Debug, Default)]
-pub struct Names(Vec<String>);
+pub struct Names {
+    any: Vec<String>,
+    https: Vec<String>,
+}
 
 impl Names {
-    pub fn new(names: Vec<String>) -> Self {
-        Self(names)
+    /// `any` counts over plain http too, and `https` over https alone. A network whose dns lies
+    /// can put a page of its own at any name, but not with the name's certificate.
+    pub fn new(any: Vec<String>, https: Vec<String>) -> Self {
+        Self { any, https }
     }
 
-    /// The host a request names, if it is not the server.
-    pub fn stranger(&self, headers: &HeaderMap) -> Option<String> {
-        let host = headers.get(header::HOST)?.to_str().ok()?;
+    /// Why the host a request names is not the server, if it is not. `https` says whether the
+    /// request came over it.
+    pub fn stranger(&self, headers: &HeaderMap, https: bool) -> Option<Denied> {
+        let host = headers.get(header::HOST)?;
+        let Ok(host) = host.to_str() else {
+            return Some(Denied::Misnamed(format!("{host:?}")));
+        };
         let host = without_port(host);
         let name = host.trim_end_matches('.').to_ascii_lowercase();
+        let known = |names: &[String]| names.iter().any(|own| own.eq_ignore_ascii_case(&name));
         let own = name.parse::<IpAddr>().is_ok()
-            || !name.contains('.')
+            || name == "localhost"
             || name.ends_with(".ts.net")
-            || self.0.iter().any(|own| own.eq_ignore_ascii_case(&name));
-        (!own).then(|| host.to_owned())
+            || known(&self.any);
+        match (own, known(&self.https)) {
+            (true, _) => None,
+            (false, true) if https => None,
+            (false, true) => Some(Denied::Plain(host.to_owned())),
+            (false, false) => Some(Denied::Misnamed(host.to_owned())),
+        }
     }
 }
 

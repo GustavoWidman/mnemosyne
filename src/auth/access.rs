@@ -116,6 +116,8 @@ pub enum Denied {
     ReadOnly,
     /// A tailnet node that reached the server by a name the server does not go by.
     Misnamed(String),
+    /// A tailnet node that reached the server over plain http by a name it has over https alone.
+    Plain(String),
 }
 
 impl Denied {
@@ -124,7 +126,7 @@ impl Denied {
         match self {
             Self::NoCredential | Self::WrongToken => 401,
             Self::NotGranted(_) | Self::OffTailnet | Self::ReadOnly => 403,
-            Self::Misnamed(_) => 421,
+            Self::Misnamed(_) | Self::Plain(_) => 421,
         }
     }
 }
@@ -156,6 +158,10 @@ impl fmt::Display for Denied {
                 f,
                 "This memory server does not go by the name {host}. Use its tailnet name, or \
                  start mnemosyned with --name {host}."
+            ),
+            Self::Plain(host) => write!(
+                f,
+                "This memory server goes by the name {host} over https alone."
             ),
         }
     }

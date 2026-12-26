@@ -34,6 +34,20 @@ use session::Sessions;
 /// The cookie of a browser signed in with the password.
 pub const COOKIE: &str = "mnemosyne_session";
 
+/// The connection a request came over.
+#[derive(Clone, Copy, Debug)]
+pub struct Line {
+    pub from: SocketAddr,
+    pub tls: bool,
+}
+
+impl From<SocketAddr> for Line {
+    /// One without TLS.
+    fn from(from: SocketAddr) -> Self {
+        Self { from, tls: false }
+    }
+}
+
 pub struct Gate {
     access: Access,
     tokens: Tokens,
@@ -52,8 +66,8 @@ pub struct Guest {
     access: Access,
     peer: Peer,
     credential: Option<Credential>,
-    /// The host they called the server by, if it is not one of its names.
-    stranger: Option<String>,
+    /// What is wrong with the name they called the server by, if anything is.
+    misnamed: Option<Denied>,
 }
 
 impl Guest {
@@ -61,18 +75,16 @@ impl Guest {
     /// to call the server by one of its [`Names`].
     pub fn may(&self, op: Op) -> Result<Principal, Denied> {
         let principal = decide(self.access, &self.peer, self.credential.as_ref(), op)?;
-        match (&principal, &self.stranger) {
-            (Principal::Node(_), Some(host)) => Err(Denied::Misnamed(host.clone())),
+        match (&principal, &self.misnamed) {
+            (Principal::Node(_), Some(denied)) => Err(denied.clone()),
             _ => Ok(principal),
         }
     }
 
     /// The tailnet node the guest is on, for what only one may do: say who else gets in.
     pub fn node(&self) -> Result<&str, Denied> {
-        match (&self.peer, &self.stranger) {
-            (Peer::Tailnet { granted: true, .. }, Some(host)) => {
-                Err(Denied::Misnamed(host.clone()))
-            }
+        match (&self.peer, &self.misnamed) {
+            (Peer::Tailnet { granted: true, .. }, Some(denied)) => Err(denied.clone()),
             (Peer::Tailnet { node, granted }, _) => match granted {
                 true => Ok(node),
                 false => Err(Denied::NotGranted(node.clone())),
@@ -136,27 +148,31 @@ impl Gate {
         self.doors.as_ref()
     }
 
-    /// Who a request from `from` with `headers` is, if it may do `op`.
+    /// Who a request over `line` with `headers` is, if it may do `op`.
     pub async fn admit(
         &self,
-        from: SocketAddr,
+        line: impl Into<Line>,
         headers: &HeaderMap,
         op: Op,
     ) -> Result<Principal, Denied> {
-        self.meet(from, headers, None).await.may(op)
+        self.meet(line, headers, None).await.may(op)
     }
 
-    /// Finds out who sent a request from `from` with `headers`: to use `bank` over MCP, or for
+    /// Finds out who sent a request over `line` with `headers`: to use `bank` over MCP, or for
     /// anything else without one. Tailscale is asked only when the access mode lets tailnet
     /// nodes in, and only about a tailnet address.
     pub async fn meet(
         &self,
-        from: SocketAddr,
+        line: impl Into<Line>,
         headers: &HeaderMap,
         bank: Option<&BankName>,
     ) -> Guest {
+        let line = line.into();
         let rule = self.access.rule();
-        let peer = match self.address(from.ip(), headers).filter(|_| rule.tailnet) {
+        let peer = match self
+            .address(line.from.ip(), headers)
+            .filter(|_| rule.tailnet)
+        {
             Some(address) => self.whois.peer(address).await,
             None => Peer::Elsewhere,
         };
@@ -170,18 +186,33 @@ impl Gate {
             access: self.access,
             peer,
             credential,
-            stranger: self.names.stranger(headers),
+            misnamed: self.names.stranger(headers, self.https(line, headers)),
         }
     }
 
+    fn trusts(&self, peer: IpAddr) -> bool {
+        self.proxies.contains(&peer.to_canonical())
+    }
+
     /// Where a request comes from: the peer, or the one a trusted proxy had as its own. A proxy
-    /// adds that at the end of `X-Forwarded-For`, and whatever stands before it is hearsay.
+    /// adds that at the end of `X-Forwarded-For`, and whatever stands before it is hearsay. One
+    /// that is not trusted says that the peer is not who asks, and nothing says who does.
     fn address(&self, peer: IpAddr, headers: &HeaderMap) -> Option<IpAddr> {
-        if !self.proxies.contains(&peer.to_canonical()) {
-            return Some(peer);
+        let mut chains = headers.get_all("x-forwarded-for").iter();
+        if !self.trusts(peer) {
+            return chains.next().is_none().then_some(peer);
         }
-        let chain = headers.get_all("x-forwarded-for").iter().next_back()?;
-        chain.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
+        let chain = chains.next_back()?.to_str().ok()?;
+        chain.rsplit(',').next()?.trim().parse().ok()
+    }
+
+    /// Whether a request came over https, here or to a trusted proxy. One that does not say is
+    /// taken to serve nothing else.
+    fn https(&self, line: Line, headers: &HeaderMap) -> bool {
+        let plain = headers
+            .get("x-forwarded-proto")
+            .is_some_and(|proto| proto == "http");
+        line.tls || (self.trusts(line.from.ip()) && !plain)
     }
 
     /// Whose pass a request carries, if it is good for what it asks. A browser's comes as a
@@ -279,9 +310,9 @@ pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(';'))
-        .filter_map(|pair| pair.trim().split_once('='))
+        // another site of the domain may set one that is no text, next to the server's own
+        .flat_map(|value| value.as_bytes().split(|byte| *byte == b';'))
+        .filter_map(|pair| std::str::from_utf8(pair).ok()?.trim().split_once('='))
         .find(|(own, _)| *own == name)
         .map(|(_, value)| value.trim())
 }

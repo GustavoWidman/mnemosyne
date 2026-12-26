@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use argon2::password_hash::PasswordHasher;
 use argon2::{Algorithm, Argon2, Params, Version};
 use axum::http::{HeaderMap, HeaderValue, header};
-use mnemosyne::auth::{self, Access, Gate, Names, Op, Password, Tokens, Whois};
+use mnemosyne::auth::{self, Access, Gate, Line, Names, Op, Password, Tokens, Whois};
 
 use common::tailscaled::{CAPABILITY, granted, node, tailscaled};
 
@@ -219,7 +219,7 @@ async fn without_a_capability_every_tailnet_node_is_let_in() {
         whois,
         Names::default(),
     );
-    let from = "100.64.0.2:41641".parse().unwrap();
+    let from: SocketAddr = "100.64.0.2:41641".parse().unwrap();
     let principal = gate.admit(from, &HeaderMap::new(), Op::Write).await;
     assert_eq!(principal.unwrap().to_string(), "phone");
 }
@@ -233,15 +233,20 @@ async fn a_node_is_let_in_only_by_a_name_that_is_the_servers() {
         socket: tailscaled.socket.clone(),
         capability: None,
     };
-    let names = Names::new(vec!["Memory.example.com".to_owned()]);
-    let gate = Gate::new(Access::Tailnet, Tokens::default(), None, whois, names);
-    let from = "100.64.0.2:41641".parse().unwrap();
+    let names = Names::new(
+        vec!["Memory.lan".to_owned()],
+        vec!["Memory.example.com".to_owned()],
+    );
+    let gate = Gate::new(Access::Tailnet, Tokens::default(), None, whois, names)
+        .behind(vec!["127.0.0.1".parse().unwrap()]);
+    let from: SocketAddr = "100.64.0.2:41641".parse().unwrap();
+    let https = Line { from, tls: true };
     for own in [
         "100.64.0.9:45732",
         "[fd7a:115c:a1e0::9]:45732",
-        "oracle:45732",
+        "localhost:45732",
         "oracle.tail1234.ts.net",
-        "memory.example.com:443",
+        "memory.lan",
     ] {
         let let_in = gate.admit(from, &headers(&[("host", own)]), Op::Read).await;
         assert!(let_in.is_ok(), "{own}");
@@ -250,10 +255,28 @@ async fn a_node_is_let_in_only_by_a_name_that_is_the_servers() {
         "evil.example.com:45732",
         "ts.net.example.com",
         "example.com",
+        "oracle:45732",
+        "",
     ] {
         let headers = headers(&[("host", stranger)]);
-        let denied = gate.admit(from, &headers, Op::Read).await.unwrap_err();
+        let denied = gate.admit(https, &headers, Op::Read).await.unwrap_err();
         assert_eq!(denied.status(), 421, "{stranger}");
+    }
+
+    // a network whose dns lies can answer to a public name, but not over https
+    let public = headers(&[("host", "memory.example.com:443")]);
+    assert!(gate.admit(https, &public, Op::Read).await.is_ok());
+    let denied = gate.admit(from, &public, Op::Read).await.unwrap_err();
+    assert_eq!(denied, auth::Denied::Plain("memory.example.com".to_owned()));
+    let proxy: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+    for (proto, let_in) in [("https", true), ("http", false)] {
+        let mut proxied = public.clone();
+        proxied.extend(headers(&[
+            ("x-forwarded-for", "100.64.0.2"),
+            ("x-forwarded-proto", proto),
+        ]));
+        let admitted = gate.admit(proxy, &proxied, Op::Read).await;
+        assert_eq!(admitted.is_ok(), let_in, "{proto}: {admitted:?}");
     }
 }
 
@@ -270,7 +293,7 @@ async fn a_tailscaled_that_is_not_there_puts_everyone_off_the_tailnet() {
         whois,
         Names::default(),
     );
-    let from = "100.64.0.1:41641".parse().unwrap();
+    let from: SocketAddr = "100.64.0.1:41641".parse().unwrap();
     let denied = gate
         .admit(from, &HeaderMap::new(), Op::Read)
         .await
@@ -350,8 +373,15 @@ async fn a_proxys_caller_is_whoever_it_puts_last() {
 
     let claim = headers(&[(forwarded, "100.64.0.1")]);
     for stranger in ["127.0.0.2:50000", "203.0.113.7:50000", "[::1]:50000"] {
-        let from = stranger.parse().unwrap();
+        let from: SocketAddr = stranger.parse().unwrap();
         let denied = gate.admit(from, &claim, Op::Read).await.unwrap_err();
         assert_eq!(denied, auth::Denied::OffTailnet, "{stranger} is no proxy");
     }
+
+    // a proxy that dials the node's own address, and that nobody told the server about
+    let node: SocketAddr = "100.64.0.1:50000".parse().unwrap();
+    assert!(gate.admit(node, &headers(&[]), Op::Write).await.is_ok());
+    let someone = headers(&[(forwarded, "203.0.113.7")]);
+    let denied = gate.admit(node, &someone, Op::Read).await.unwrap_err();
+    assert_eq!(denied, auth::Denied::OffTailnet);
 }

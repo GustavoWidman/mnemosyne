@@ -91,13 +91,13 @@ impl Addresses {
         )
     }
 
-    /// The names in the site's and the apps' addresses.
+    /// The names in the three addresses.
     pub fn names(&self) -> Vec<String> {
         let host = |address: &str| {
             let uri: Uri = address.parse().ok()?;
             uri.host().map(str::to_owned)
         };
-        [&self.site, &self.apps]
+        [&self.site, &self.apps, &self.tailnet]
             .into_iter()
             .filter_map(|address| host(address))
             .collect()
