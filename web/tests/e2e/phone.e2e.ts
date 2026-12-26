@@ -62,3 +62,22 @@ test('what an agent reads now opens over the picture', async ({ open }) => {
 	await button(page, 'close').tap();
 	await expect(lines).toHaveCount(0);
 });
+
+test('the words of a block end inside it, also while its top is out of view', async ({
+	page,
+	own
+}) => {
+	await own.fill('long');
+	for (let i = 0; i < 8; i++)
+		await own.note('long', `${i} ${'a memory with much to say '.repeat(10)}`);
+	await page.goto(`${own.url}/long`);
+	await expect(sentence(page, '7')).toBeInViewport();
+	const boxes = await Promise.all(
+		['4', '5', '6', '7'].map(async (id) => (await sentence(page, id).boundingBox())!)
+	);
+	expect(boxes[0]!.y).toBeLessThan(0);
+	for (let i = 1; i < boxes.length; i++) {
+		const above = boxes[i - 1]!;
+		expect(boxes[i]!.y - above.y - above.height).toBeGreaterThan(10);
+	}
+});
