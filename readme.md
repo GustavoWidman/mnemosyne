@@ -265,6 +265,10 @@ nothing.
 
 ## commands
 
+every command is one process, one connection and one request, so what it costs
+is mostly the network. from a mac mini 4.6 ms away from the server, `mnem wake`
+over 2407 memories takes 16 ms, and `python3 -c pass` takes 9.
+
 ```bash
 # create the memory. every other command refuses one that doesn't exist, so a
 # typo in MNEMOSYNE_BANK can't quietly start a second one
