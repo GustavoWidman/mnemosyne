@@ -201,6 +201,21 @@ in
         refused = public.fail("env -u MNEMOSYNE_TOKEN mnem note 'anonymous' 2>&1")
         assert "MNEMOSYNE_TOKEN" in refused, refused
 
+    with subtest("the dashboard is served to a browser, and its missing files are not"):
+        page = public.succeed(f"curl -sf {API}/default")
+        script = re.search(r'src="(/_app/immutable/[^"]+[.]js)"', page).group(1)
+        head = public.succeed(f"curl -sf --compressed -D - -o /dev/null {API}{script}")
+        assert "immutable" in head and "content-encoding: br" in head, head
+        public.fail(f"curl -sf {API}/_app/immutable/gone.js")
+        machine.succeed(f"curl -sf {API}/ | grep -q mnemosyne")
+
+    with subtest("it stops at once while a page follows a memory"):
+        public.succeed(f"curl -sN {API}/v1/banks/default/live > /tmp/live &")
+        public.wait_until_succeeds("grep -q 'written with a token' /tmp/live", timeout=20)
+        public.succeed("timeout 10 systemctl stop mnemosyne.service")
+        public.succeed("systemctl start mnemosyne.service")
+        public.wait_for_open_port(45732)
+
     with subtest("one port answers https with the certificate, and http"):
         certificate = "${nodes.public.services.mnemosyne.certificate.cert}"
         public.succeed(f"curl -sf --cacert {certificate} https://localhost:45732/healthz")

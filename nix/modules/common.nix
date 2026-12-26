@@ -21,6 +21,13 @@ in
       description = "The mnemosyne package to run.";
     };
 
+    dashboard = mkOption {
+      type = types.nullOr types.package;
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.web;
+      defaultText = lib.literalExpression "mnemosyne.packages.\${system}.web";
+      description = "The built dashboard to serve at `/`, or null for none.";
+    };
+
     addresses = mkOption {
       type = types.listOf types.str;
       default = [ "127.0.0.1" ];
@@ -190,6 +197,10 @@ in
       cfg.certificate.cert
       "--certificate-key"
       cfg.certificate.key
+    ]
+    ++ lib.optionals (cfg.dashboard != null) [
+      "--web"
+      "${cfg.dashboard}"
     ]
     ++ lib.optionals (cfg.tailnetCapability != null) [
       "--tailnet-capability"
