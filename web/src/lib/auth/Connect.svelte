@@ -28,7 +28,9 @@
 			</p>
 			<div>
 				<button class="go" disabled={busy} onclick={() => answer('read')}>to read</button>
-				<button class="go" disabled={busy} onclick={() => answer('write')}>to read and write</button>
+				<button class="go" disabled={busy} onclick={() => answer('write')}>
+					to read and write
+				</button>
 			</div>
 			<p><button class="link" disabled={busy} onclick={() => answer(null)}>no</button></p>
 			<p role="alert">{refused}</p>
