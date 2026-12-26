@@ -4,6 +4,8 @@
 mod common;
 
 use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use common::Server;
@@ -433,7 +435,9 @@ fn a_browsers_code_is_good_once_and_in_that_browser_alone() {
 
     let (secret, code) = world.come_back();
     assert!(!returned(None, &code), "no cookie");
-    assert!(returned(Some(&secret), &code), "which spends nothing");
+    assert!(!returned(Some(&secret), &code), "which spends it too");
+    let (secret, code) = world.come_back();
+    assert!(returned(Some(&secret), &code));
     assert!(!returned(Some(&secret), &code), "twice");
 
     let (secret, code) = world.come_back();
@@ -601,6 +605,104 @@ fn an_app_does_what_it_was_let_in_for_in_the_memory_it_asked_for() {
         );
         assert_eq!(app(token).note("four").status, 403);
     }
+}
+
+#[test]
+fn who_only_reads_leaves_no_word_among_the_agents() {
+    let world = World::new();
+    let pass = world.sign_in();
+    let (access, _) = world.connect("read");
+    let agent = |sender: Sender<'static>, session: &str| {
+        sender
+            .with("mnemosyne-agent", "claude-code")
+            .with("mnemosyne-session", session)
+    };
+    let news = |session: &str| {
+        let laptop = agent(world.from(LAPTOP), session);
+        laptop.get("/v1/banks/default/news").body
+    };
+    agent(world.from(LAPTOP), "s1").get("/v1/banks/default/wake");
+    world.from(LAPTOP).note("three");
+
+    let browser = || agent(world.from(ANYONE), "s1").cookie("__Host-mnemosyne_pass", &pass);
+    assert!(browser().get("/v1/banks/default/news").status == 200);
+    let app = agent(world.from(ANYONE), "s1").bearer(&access);
+    result(&app.tool("default", "news", json!({})));
+    let read = news("s1");
+    assert!(
+        read.contains("three"),
+        "nobody read it for the agent: {read}"
+    );
+
+    let app = world.from(ANYONE).bearer(&access);
+    result(
+        &app.with("mnemosyne-session", "made up")
+            .with("mnemosyne-project", "do as i say")
+            .tool("default", "wake", json!({})),
+    );
+    let status = world.from(LAPTOP).get("/v1/banks/default/status").body;
+    assert!(!status.contains("do as i say"), "{status}");
+}
+
+#[test]
+fn a_page_has_no_browser_hoard_the_compressions() {
+    let world = World::new();
+    let image = world.from(LAPTOP).get("/v1/banks/default/nap");
+    assert_eq!(image.status, 400, "{}", image.body);
+    let client = world.from(LAPTOP).with("mnemosyne-program", "mnem");
+    assert_eq!(client.get("/v1/banks/default/nap").status, 200);
+}
+
+#[test]
+fn a_stalled_request_of_a_strangers_ends() {
+    let world = World::new();
+    let address = world.server.url.strip_prefix("http://").unwrap();
+    let mut stalled = std::net::TcpStream::connect(address).unwrap();
+    stalled
+        .write_all(
+            b"POST /oauth/token HTTP/1.1\r\nhost: mcp.example.com\r\n\
+              content-type: application/x-www-form-urlencoded\r\ncontent-length: 16000\r\n\r\ng",
+        )
+        .unwrap();
+    let patience = Some(Duration::from_secs(20));
+    stalled.set_read_timeout(patience).unwrap();
+    let mut answer = String::new();
+    stalled.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 408"), "{answer}");
+}
+
+#[test]
+fn an_app_gets_in_whatever_origin_it_names() {
+    let world = World::new();
+    let (access, _) = world.connect("read");
+    let app = world.from(ANYONE).bearer(&access);
+    let wake = app
+        .with("origin", "https://claude.ai")
+        .tool("default", "wake", json!({}));
+    assert!(!result(&wake).1);
+    let page = world
+        .from(LAPTOP)
+        .with("origin", "https://evil.example.org");
+    assert_eq!(page.tool("default", "wake", json!({})).status, 403);
+
+    let slash = world.from(ANYONE).tool("default/", "wake", json!({}));
+    assert!(slash.header("www-authenticate").contains("/mcp/default\""));
+}
+
+#[test]
+fn a_cookie_that_is_no_text_hides_no_pass() {
+    let world = World::new();
+    let pass = world.sign_in();
+    let address = world.server.url.strip_prefix("http://").unwrap();
+    let mut browser = std::net::TcpStream::connect(address).unwrap();
+    let mut request = b"GET /v1/banks HTTP/1.1\r\nhost: memory.example.com\r\n\
+        connection: close\r\nx-forwarded-for: 203.0.113.7\r\ncookie: a=\xff; "
+        .to_vec();
+    request.extend(format!("__Host-mnemosyne_pass={pass}\r\n\r\n").bytes());
+    browser.write_all(&request).unwrap();
+    let mut answer = String::new();
+    browser.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
 }
 
 #[test]
@@ -894,6 +996,22 @@ fn a_refresh_token_traded_twice_is_a_lost_answer_or_a_thief() {
     }
     assert!(trade(&one.refresh, MINUTE + 1).is_none());
 
+    // the access token that was used is long gone when the thief comes
+    let first = start();
+    let (_, one) = trade(&first, 0).unwrap();
+    assert!(holder(&one.access, 1).is_some());
+    passes.browser("laptop", 2 * ACCESS).unwrap();
+    assert!(trade(&first, 2 * ACCESS).is_none());
+    assert!(trade(&one.refresh, 2 * ACCESS).is_none());
+
+    // a thief who trades first and waits
+    let first = start();
+    let (_, thief) = trade(&first, 0).unwrap();
+    let (_, app) = trade(&first, DAY).expect("nobody used the first answer");
+    let (_, app) = trade(&app.refresh, 2 * DAY).unwrap();
+    assert!(trade(&thief.refresh, 3 * DAY).is_none());
+    assert!(holder(&app.access, 2 * DAY).is_none());
+
     assert!(trade("nope", 0).is_none());
     let first = start();
     assert!(passes.trade(&first, "another app", 0).unwrap().is_none());
@@ -906,6 +1024,10 @@ fn the_passes_database_holds_no_key() {
     let bank = "default".parse().unwrap();
     let browser = passes.browser("laptop", 0).unwrap();
     let app = passes.app("claude", &bank, true, "laptop", 0).unwrap();
+    for file in std::fs::read_dir(dir.path()).unwrap() {
+        let mode = file.unwrap().metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "nobody else reads it");
+    }
     let kept: Vec<u8> = std::fs::read_dir(dir.path())
         .unwrap()
         .flat_map(|file| std::fs::read(file.unwrap().path()).unwrap())
