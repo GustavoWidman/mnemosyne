@@ -21,8 +21,8 @@ pub const BROWSER: i64 = 7 * DAY;
 pub const ACCESS: i64 = 60 * MINUTE;
 /// How long an app may stay away and still trade its refresh token, in milliseconds.
 const REFRESH: i64 = 90 * DAY;
-/// How long a refresh token may be traded again whatever happened to the first trade: an app
-/// that sends two requests at once trades it twice.
+/// How long a refresh token may still be traded once an answer to it is in use: an app that sends
+/// two requests at once trades it twice.
 const TWICE: i64 = MINUTE;
 
 const SCHEMA: &str = "
@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS keys (
     refreshes INTEGER NOT NULL,
     parent BLOB,
     used INTEGER,
-    reached INTEGER NOT NULL DEFAULT 0,
+    reached INTEGER,
     ends INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS keys_by_pass ON keys (pass);
@@ -150,7 +150,7 @@ impl Passes {
             let traded = tx
                 .query_row(
                     &format!(
-                        "SELECT used, reached, EXISTS (SELECT 1 FROM keys AS twin
+                        "SELECT reached, EXISTS (SELECT 1 FROM keys AS twin
                              WHERE twin.parent = keys.parent AND twin.hash != keys.hash
                                  AND twin.refreshes AND twin.used IS NOT NULL), {}
                          JOIN keys ON keys.pass = passes.id
@@ -159,9 +159,9 @@ impl Passes {
                     ),
                     params![hash, name],
                     |row| {
-                        let used: Option<i64> = row.get(0)?;
-                        let again = row.get(1)? && used.is_some_and(|at| now - at > TWICE);
-                        Ok((again || row.get(2)?, pass_at(row, 3)?))
+                        let reached: Option<i64> = row.get(0)?;
+                        let again = reached.is_some_and(|at| now - at > TWICE);
+                        Ok((again || row.get(1)?, pass_at(row, 2)?))
                     },
                 )
                 .optional()?;
@@ -231,8 +231,9 @@ fn reach(db: &Connection, hash: &[u8; 32], now: i64) -> Result<()> {
         .execute(params![hash, now])?;
     if first == 1 {
         db.execute(
-            "UPDATE keys SET reached = 1 WHERE hash = (SELECT parent FROM keys WHERE hash = ?1)",
-            [hash],
+            "UPDATE keys SET reached = ?2 WHERE reached IS NULL
+                 AND hash = (SELECT parent FROM keys WHERE hash = ?1)",
+            params![hash, now],
         )?;
     }
     Ok(())
@@ -265,7 +266,13 @@ fn add(
     Ok(tx.last_insert_rowid())
 }
 
+/// An access and a refresh token. The refresh tokens given for one `parent` stay for as long as
+/// the last of them, so that each can be held against the others.
 fn pair(tx: &Transaction<'_>, pass: i64, parent: Option<[u8; 32]>, now: i64) -> Result<Keys> {
+    tx.execute(
+        "UPDATE keys SET ends = ?2 WHERE parent = ?1 AND refreshes",
+        params![parent, now + REFRESH],
+    )?;
     Ok(Keys {
         access: key(tx, pass, false, parent, now + ACCESS)?,
         refresh: key(tx, pass, true, parent, now + REFRESH)?,
