@@ -48,8 +48,6 @@ export class Strata implements Held {
 	cross = 1;
 	/** The last block picked. */
 	cursor: Span;
-	/** Collects how long each frame took to draw, when there is an array. */
-	timings: number[] | undefined;
 
 	private readonly painter: Painter;
 	private readonly sentences: Sentences;
@@ -70,7 +68,7 @@ export class Strata implements Held {
 	private readonly dark = matchMedia('(prefers-color-scheme: dark)');
 	private readonly calm = matchMedia('(prefers-reduced-motion: reduce)');
 	private readonly closed = new AbortController();
-	private readonly feel: () => void;
+	private readonly hands: ReturnType<typeof hands>;
 
 	constructor(
 		private readonly parts: Parts,
@@ -89,7 +87,7 @@ export class Strata implements Held {
 		watch.observe(parts.root);
 		signal.addEventListener('abort', () => watch.disconnect());
 		this.resize();
-		this.feel = hands(parts.root, this, signal);
+		this.hands = hands(parts.root, this, signal);
 	}
 	destroy() {
 		this.closed.abort();
@@ -308,6 +306,7 @@ export class Strata implements Held {
 	setCursor(span: Span) {
 		this.cursor = span;
 		this.hovered = undefined;
+		this.hands.forget();
 		this.hooks.active(span);
 		this.dirty();
 	}
@@ -349,7 +348,7 @@ export class Strata implements Held {
 		const moves = this.camera.tick(now, ms);
 		const fades = this.draw(now);
 		if (slides || moves || fades) this.raf ||= requestAnimationFrame(this.tick);
-		if (!moves) this.feel();
+		if (!moves) this.hands.feel();
 	};
 	/** Makes room for a list, or takes it back. */
 	private slide(ms: number) {
@@ -366,7 +365,6 @@ export class Strata implements Held {
 
 	/** Draws one frame, and says whether something is still fading. */
 	private draw(now: number) {
-		const began = performance.now();
 		const { camera, bank, cross, chars, present } = this;
 		const { t, scale, view } = camera;
 		const reading = this.upright ? camera.reading() : 0;
@@ -389,7 +387,6 @@ export class Strata implements Held {
 		const fades = this.sentences.lay(frame);
 		if (!this.upright) this.mark();
 		this.report();
-		this.timings?.push(performance.now() - began);
 		return fades || this.born.size > 0;
 	}
 	/** Puts the name of each level beside its row. */

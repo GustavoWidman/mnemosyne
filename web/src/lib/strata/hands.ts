@@ -40,8 +40,9 @@ const slop = (event: PointerEvent) => (event.pointerType === 'mouse' ? 4 : 9);
 const DEPTH = 0.46;
 
 /**
- * Wires mouse, wheel, trackpad and fingers on `root` to the picture. What it returns looks again
- * at what is under a resting mouse, for when the picture has moved.
+ * Wires mouse, wheel, trackpad and fingers on `root` to the picture. `feel` looks again at what is
+ * under a resting mouse, for when the picture has moved, and `forget` ignores the mouse until it
+ * moves.
  */
 export function hands(root: HTMLElement, held: Held, signal: AbortSignal) {
 	const { camera } = held;
@@ -215,7 +216,7 @@ export function hands(root: HTMLElement, held: Held, signal: AbortSignal) {
 		held.dirty();
 	});
 	gesture('gestureend', () => {});
-	return feel;
+	return { feel, forget: () => (mouse = undefined) };
 }
 
 const away = (a: Point, b: Point) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);

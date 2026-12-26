@@ -164,16 +164,14 @@ export class Painter {
 	}
 
 	/** A block nobody has summarized: an empty bed. */
-	private hole(frame: Frame, { a, b, c, d }: Bed) {
+	private hole(frame: Frame, { span, a, b, c, d }: Bed) {
 		const { ctx } = this;
-		const [x, y, w, h] = place(frame, a, b, c, d);
-		ctx.strokeStyle = ctx.fillStyle = this.ink.accent;
-		if (w < 6 || h < 6) {
-			ctx.globalAlpha = 0.75;
-			ctx.fillRect(x, y, Math.max(1, w), h);
-			ctx.globalAlpha = 1;
-			return;
-		}
+		const [x, y, w, h] = place(frame, a, b, topmost(span, frame.bank.count) ? 0 : c, d);
+		ctx.fillStyle = ctx.strokeStyle = this.ink.accent;
+		ctx.globalAlpha = w < 8 || h < 8 ? 0.4 : 0.12;
+		ctx.fillRect(x, y, w, h);
+		ctx.globalAlpha = 1;
+		if (w < 8 || h < 8) return;
 		ctx.lineWidth = 1;
 		ctx.setLineDash([3, 3]);
 		ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
