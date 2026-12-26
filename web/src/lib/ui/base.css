@@ -55,6 +55,9 @@ button {
 	user-select: none;
 	-webkit-user-select: none;
 }
+a {
+	color: inherit;
+}
 button:disabled {
 	color: var(--soft);
 	opacity: 0.45;
@@ -94,6 +97,7 @@ mark {
 	display: grid;
 	place-items: center;
 	border-radius: 8px;
+	text-decoration: none;
 	transition: transform 140ms var(--ease);
 }
 .ctl:not(:disabled):active {

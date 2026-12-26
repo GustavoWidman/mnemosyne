@@ -119,6 +119,8 @@ pub struct Asked {
     pub bank: String,
     /// The tailnet node that asks, which is one that may answer.
     pub node: Option<String>,
+    /// Where on the tailnet everyone else has to take the question.
+    pub tailnet: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

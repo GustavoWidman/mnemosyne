@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { signIn } from '#lib/data/server.ts';
 	import type { Hello } from '#lib/data/wire.ts';
+	import Page from './Page.svelte';
 
-	/** Asks for the password, or says why there is nothing to see. */
+	/** Asks for the password, or the tailnet's word, or says why there is nothing to see. */
 	type Props = { hello: Hello; done: () => Promise<void>; leave: (() => void) | undefined };
 	let { hello, done, leave }: Props = $props();
 
@@ -24,8 +25,7 @@
 	const focus = (el: HTMLElement) => el.focus();
 </script>
 
-<main>
-	<h1>mnemosyne</h1>
+<Page title="mnemosyne">
 	{#if hello.password}
 		<form onsubmit={submit}>
 			<input type="text" name="username" value="mnemosyne" autocomplete="username" hidden />
@@ -44,38 +44,33 @@
 			<button class="go" disabled={busy}>sign in</button>
 		</form>
 		<p role="alert">{refused}</p>
-		{#if leave}<button class="link" onclick={leave}>back</button>{/if}
-	{:else}
+	{/if}
+	{#if hello.doors && !hello.reads}
+		<p>
+			{#if hello.password}or turn tailscale on and
+				<a class="link" href="{hello.doors.site}/auth/enter">sign in with it</a>
+			{:else}turn tailscale on to sign in. after that this browser reads without it for a week.
+			{/if}
+		</p>
+		{#if !hello.password}<a class="go" href="{hello.doors.site}/auth/enter">sign in</a>{/if}
+	{:else if !hello.password}
 		<p>{hello.refusal}</p>
 	{/if}
-</main>
+	{#if leave}<button class="link" onclick={leave}>back</button>{/if}
+</Page>
 
 <style>
-	main {
-		max-width: 392px;
-		padding: 24px;
-		margin: 26vh auto 0;
-	}
-	h1 {
-		margin-bottom: 14px;
-		font-size: 24px;
-		font-weight: 600;
-		letter-spacing: -0.02em;
-	}
 	form {
 		display: flex;
 		gap: 8px;
 	}
-	input,
-	.go {
-		height: 44px;
-		border-radius: 10px;
-		font-size: 16px;
-	}
 	input:not([hidden]) {
 		flex: 1;
 		min-width: 0;
+		height: 44px;
 		padding: 0 14px;
+		border-radius: 10px;
+		font-size: 16px;
 		background: var(--raised);
 		caret-color: var(--accent);
 	}
@@ -83,19 +78,11 @@
 		color: var(--soft);
 		opacity: 1;
 	}
-	.go {
-		padding: 0 18px;
-		font-weight: 500;
-		color: var(--ground);
-		background: var(--text);
-	}
-	p {
-		min-height: 22px;
-		margin-top: 10px;
-		font-size: 15px;
-		text-wrap: pretty;
+	a.go {
+		margin-top: 20px;
 	}
 	[role='alert'] {
+		min-height: 22px;
 		color: var(--accent);
 	}
 </style>

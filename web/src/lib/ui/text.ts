@@ -15,6 +15,12 @@ export function clock(at: number) {
 	const time = new Date(at);
 	return [time.getHours(), time.getMinutes()].map((n) => String(n).padStart(2, '0')).join(':');
 }
+/** The same with its day before it: `1 dec 14:05`. */
+export function moment(at: number) {
+	const time = new Date(at);
+	const date = [time.getFullYear(), time.getMonth() + 1, time.getDate()].join('-');
+	return `${day(date)} ${clock(at)}`;
+}
 
 /** When the memories of `span` were written: `1 dec 14:05`, `1 dec 14:05–16:20`, `1–4 dec`. */
 export function when(bank: Bank, span: Span) {

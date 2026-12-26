@@ -38,6 +38,29 @@ export type Hello = {
 	reads: boolean;
 	writes: boolean;
 	password: boolean;
+	doors: { site: string; tailnet: string } | null;
 	session: boolean;
+	node: boolean;
 	refusal: string | null;
+};
+
+/** The app that asks to be let in. Only someone at a `node` may answer it. */
+export type Asked = {
+	app: string;
+	host: string;
+	bank: string;
+	node: string | null;
+	tailnet: string;
+};
+
+/** A browser, or an app if it has a name, that was let in from off the tailnet. */
+export type PassRow = {
+	id: number;
+	app: string | null;
+	bank: string | null;
+	writes: boolean;
+	node: string;
+	made: number;
+	seen: number;
+	ends: number;
 };

@@ -176,6 +176,7 @@ async fn asked(
         host: asked.app.host().to_owned(),
         bank: asked.bank.to_string(),
         node,
+        tailnet: doors.addresses.tailnet.clone(),
     };
     Ok(fresh(Json(asked)))
 }

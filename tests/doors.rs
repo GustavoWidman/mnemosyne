@@ -550,7 +550,7 @@ fn an_app_finds_its_way_from_a_refusal_to_a_token() {
     let asked = world.from(ANYONE).get(&question).json();
     assert_eq!(
         asked,
-        json!({ "app": "claude", "host": "claude.ai", "bank": "default", "node": null })
+        json!({ "app": "claude", "host": "claude.ai", "bank": "default", "node": null, "tailnet": TAILNET })
     );
     assert_eq!(world.from(LAPTOP).get(&question).json()["node"], "laptop");
 

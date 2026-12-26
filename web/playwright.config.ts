@@ -27,6 +27,10 @@ export default defineConfig({
 			testIgnore: '**/phone.e2e.ts',
 			use: { browserName: 'chromium', launchOptions: { executablePath }, ...desktop }
 		},
-		{ name: 'phone', testMatch: '**/phone.e2e.ts', use: { browserName: 'webkit', ...phone } }
+		{
+			name: 'phone',
+			testMatch: '**/{phone,doors}.e2e.ts',
+			use: { browserName: 'webkit', ...phone }
+		}
 	]
 });
