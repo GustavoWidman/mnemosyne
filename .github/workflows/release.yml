@@ -1,5 +1,9 @@
 name: release
 
+# A push to main that brings a version with no release yet is checked, built for each system and
+# pushed to the cache, where mnemosyne-<system> pins the newest server and client and
+# mnemosyne-web-<system> the newest dashboard, then tagged and released at that commit. A push
+# that releases nothing, such as a pull request labeled no-release, builds nothing.
 on:
   push:
     branches: [main]
@@ -100,8 +104,8 @@ jobs:
         with:
           server-url: https://cache.r3dlust.com
           substituter: https://cache.r3dlust.com
-          # otherwise the action pushes every path the job builds; only the package
-          # is published, below
+          # otherwise the action pushes every path the job builds; only the packages
+          # are published, below
           skip-push: true
       - name: Check upload authorization before building
         env:
@@ -137,7 +141,15 @@ jobs:
           NIKS3_BIN: ${{ steps.cache.outputs.binary-dir }}/niks3
           NIKS3_AUTH_TOKEN_SCRIPT: ${{ steps.cache.outputs.auth-token-script }}
           NIKS3_SERVER_URL: https://cache.r3dlust.com
-        run: .github/scripts/publish-cache "${{ matrix.system }}" "$(readlink result)"
+        run: .github/scripts/publish-cache mnemosyne "${{ matrix.system }}" "$(readlink result)"
+      # the dashboard, which a host serving it would otherwise build as it deploys
+      - run: nix build .#web --print-build-logs --out-link result-web
+      - name: Publish and pin mnemosyne-web
+        env:
+          NIKS3_BIN: ${{ steps.cache.outputs.binary-dir }}/niks3
+          NIKS3_AUTH_TOKEN_SCRIPT: ${{ steps.cache.outputs.auth-token-script }}
+          NIKS3_SERVER_URL: https://cache.r3dlust.com
+        run: .github/scripts/publish-cache mnemosyne-web "${{ matrix.system }}" "$(readlink result-web)"
 
   release:
     needs: cache
