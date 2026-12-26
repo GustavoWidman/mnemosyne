@@ -148,7 +148,7 @@ impl FromRequestParts<App> for Reader {
         let guest = meet(parts, app).await;
         let principal = guest.may(Op::Read).map_err(denied)?;
         let writes = guest.may(Op::Write).is_ok();
-        Ok(Self(caller(parts, &principal), writes))
+        Ok(Self(caller(parts, &principal, writes), writes))
     }
 }
 
@@ -157,7 +157,7 @@ impl FromRequestParts<App> for Writer {
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Response> {
         let principal = meet(parts, app).await.may(Op::Write).map_err(denied)?;
-        Ok(Self(caller(parts, &principal)))
+        Ok(Self(caller(parts, &principal, true)))
     }
 }
 
@@ -165,13 +165,13 @@ async fn meet(parts: &Parts, app: &App) -> Guest {
     app.gate.meet(line(parts), &parts.headers, None).await
 }
 
-fn caller(parts: &Parts, principal: &Principal) -> Caller {
+fn caller(parts: &Parts, principal: &Principal, writes: bool) -> Caller {
     let program = says(&parts.headers, api::PROGRAM).unwrap_or("mnem");
     Caller {
         voice: Voice::Cli {
             program: program.to_owned(),
         },
-        origin: origin(&parts.headers, principal, ""),
+        origin: origin(&parts.headers, principal, "", writes),
     }
 }
 
@@ -214,7 +214,7 @@ async fn visit(
     let write = write.map(|_| ()).map_err(|refusal| refusal.to_string());
     let caller = Caller {
         voice: Voice::Mcp,
-        origin: origin(headers, &principal, "mcp"),
+        origin: origin(headers, &principal, "mcp", write.is_ok()),
     };
     parts.extensions.insert(Visit {
         bank,
@@ -230,8 +230,13 @@ fn says<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     (!value.is_empty() && value.len() <= HEADER_BYTES).then_some(value)
 }
 
-fn origin(headers: &HeaderMap, principal: &Principal, agent: &str) -> Origin {
-    let says = |name| says(headers, name).unwrap_or_default().to_owned();
+/// Who sent a request, with what its headers add to that if it may write. What a reader says of
+/// itself is dropped: other agents would read it, and a session it names could be one of theirs.
+fn origin(headers: &HeaderMap, principal: &Principal, agent: &str, writes: bool) -> Origin {
+    let says = |name| match writes {
+        true => says(headers, name).unwrap_or_default().to_owned(),
+        false => String::new(),
+    };
     let mut origin = Origin {
         node: principal.to_string(),
         agent: says(api::AGENT),
@@ -441,7 +446,21 @@ async fn news(
         .map(text)
 }
 
-async fn next_nap(State(s): Shared, Bank(bank): Bank, Writer(c): Writer) -> Answer {
+/// Hands out the next compression. That keeps it from others for a while, so it takes a header
+/// no page can have a browser on the tailnet send.
+async fn next_nap(
+    State(s): Shared,
+    Bank(bank): Bank,
+    Writer(c): Writer,
+    headers: HeaderMap,
+) -> Answer {
+    if !headers.contains_key(api::PROGRAM) {
+        let text = format!(
+            "Say what asks for a compression in a {} header.",
+            api::PROGRAM
+        );
+        return Err((StatusCode::BAD_REQUEST, text).into_response());
+    }
     run(s, move |s| s.next_nap(&bank, &c)).await.map(text)
 }
 
