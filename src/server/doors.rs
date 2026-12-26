@@ -13,7 +13,7 @@ use axum::{Form, Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{App, Shared, denied, peer, run};
+use super::{App, Shared, denied, line, run};
 use crate::api::{self, BankName};
 use crate::auth::doors::{self, Ask, Doors, Promise};
 use crate::auth::passes::{ACCESS, BROWSER, Holder, Keys, Passes};
@@ -72,7 +72,7 @@ impl FromRequestParts<App> for Node {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Response> {
-        let guest = app.gate.meet(peer(parts), &parts.headers, None).await;
+        let guest = app.gate.meet(line(parts), &parts.headers, None).await;
         guest
             .node()
             .map(|node| Self(node.to_owned()))
@@ -123,9 +123,8 @@ struct Code {
 async fn come_back(Open(doors): Open, headers: HeaderMap, Query(back): Query<Code>) -> Response {
     let home = go(&format!("{}/", doors.addresses.site));
     let secret = cookie(&headers, &doors.addresses.cookie(doors::ENTER));
-    let promise = secret.and_then(|secret| doors.redeem(&back.code, secret));
+    let promise = doors.redeem(&back.code, secret.unwrap_or_default());
     let Some(Promise::Browser { node }) = promise else {
-        eprintln!("mnemosyned: a browser came back from the tailnet too late or with no cookie");
         return home;
     };
     let by = node.clone();
@@ -166,7 +165,7 @@ async fn asked(
     let asked = doors
         .read(&ask)
         .map_err(|error| (StatusCode::BAD_REQUEST, error).into_response())?;
-    let guest = app.gate.meet(peer(&parts), &parts.headers, None).await;
+    let guest = app.gate.meet(line(&parts), &parts.headers, None).await;
     let node = guest.node().ok().map(str::to_owned);
     if node.is_some() {
         there(Arc::clone(&app.service), &asked.bank).await?;

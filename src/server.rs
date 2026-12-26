@@ -26,10 +26,10 @@ use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::SizeAbove;
 
 pub use listener::Certificate;
-use listener::{Listener, Peer};
+use listener::Listener;
 
 use crate::api::{self, BankName, Rows, WakeQuery};
-use crate::auth::{self, Denied, Gate, Guest, Op, Principal, SignIn};
+use crate::auth::{self, Denied, Gate, Guest, Line, Op, Principal, SignIn};
 use crate::core::{Origin, Part, Voice};
 use crate::mcp::{self, Visit};
 use crate::service::{Caller, Failure, Service};
@@ -66,6 +66,7 @@ pub fn router(service: Arc<Service>, gate: Arc<Gate>, web: Option<&std::path::Pa
         .route("/v1/banks/{bank}/recall", post(recall))
         .route("/v1/banks/{bank}/rows", get(rows))
         .layer(CompressionLayer::new().compress_when(SizeAbove::new(PACKED_BYTES)));
+    let tools = any_service(mcp).layer(middleware::from_fn_with_state(app.clone(), visit));
     let api = Router::new()
         .merge(long)
         .merge(doors::routes())
@@ -86,10 +87,7 @@ pub fn router(service: Arc<Service>, gate: Arc<Gate>, web: Option<&std::path::Pa
             "/v1/banks/{bank}/import",
             post(import).layer(DefaultBodyLimit::max(IMPORT_BYTES)),
         )
-        .route(
-            "/mcp/{bank}",
-            any_service(mcp).layer(middleware::from_fn_with_state(app.clone(), visit)),
-        )
+        .route("/mcp/{bank}", tools)
         .route("/v1/{*path}", any(|| async { StatusCode::NOT_FOUND }));
     match web {
         Some(dir) => api.merge(site::site(dir)),
@@ -109,7 +107,7 @@ pub async fn serve(
     web: Option<&std::path::Path>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    let app = router(Arc::clone(&service), gate, web).into_make_service_with_connect_info::<Peer>();
+    let app = router(Arc::clone(&service), gate, web).into_make_service_with_connect_info::<Line>();
     let tls = certificate.map(Certificate::acceptor);
     let (stop, stopped) = tokio::sync::watch::channel(());
     let mut servers = JoinSet::new();
@@ -164,7 +162,7 @@ impl FromRequestParts<App> for Writer {
 }
 
 async fn meet(parts: &Parts, app: &App) -> Guest {
-    app.gate.meet(peer(parts), &parts.headers, None).await
+    app.gate.meet(line(parts), &parts.headers, None).await
 }
 
 fn caller(parts: &Parts, principal: &Principal) -> Caller {
@@ -177,13 +175,12 @@ fn caller(parts: &Parts, principal: &Principal) -> Caller {
     }
 }
 
-fn peer(parts: &Parts) -> SocketAddr {
-    parts
-        .extensions
-        .get::<ConnectInfo<Peer>>()
-        .map_or(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)), |info| {
-            info.0.address
-        })
+fn line(parts: &Parts) -> Line {
+    let info = parts.extensions.get::<ConnectInfo<Line>>();
+    info.map_or_else(
+        || SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)).into(),
+        |info| info.0,
+    )
 }
 
 /// Lets a request to `/mcp/{bank}` in if it may read, and attaches the [`Visit`] each tool call
@@ -202,10 +199,10 @@ async fn visit(
     };
     let (mut parts, body) = request.into_parts();
     let headers = &parts.headers;
-    let guest = app.gate.meet(peer(&parts), headers, Some(&bank)).await;
+    let guest = app.gate.meet(line(&parts), headers, Some(&bank)).await;
     let principal = match guest.may(Op::Read) {
         Ok(principal) => principal,
-        Err(refusal @ Denied::Misnamed(_)) => return denied(refusal),
+        Err(refusal @ (Denied::Misnamed(_) | Denied::Plain(_))) => return denied(refusal),
         Err(refusal) => {
             return match app.gate.doors() {
                 Some(doors) => doors::signpost(doors, &bank, headers, denied(refusal)),
@@ -287,7 +284,7 @@ async fn hello(State(app): State<App>, parts: Parts) -> Response {
 
 async fn login(
     State(app): State<App>,
-    ConnectInfo(peer): ConnectInfo<Peer>,
+    ConnectInfo(line): ConnectInfo<Line>,
     headers: HeaderMap,
     Json(login): Json<api::Login>,
 ) -> Response {
@@ -311,28 +308,28 @@ async fn login(
             return (StatusCode::INTERNAL_SERVER_ERROR, text).into_response();
         }
     };
-    let cookie = cookie(peer, &headers, &id, auth::LIFETIME.as_secs());
+    let cookie = cookie(line, &headers, &id, auth::LIFETIME.as_secs());
     ([(header::SET_COOKIE, cookie)], "Signed in.").into_response()
 }
 
 async fn logout(
     State(app): State<App>,
-    ConnectInfo(peer): ConnectInfo<Peer>,
+    ConnectInfo(line): ConnectInfo<Line>,
     headers: HeaderMap,
 ) -> Response {
     app.gate.sign_out(&headers).await;
-    let gone = AppendHeaders([(header::SET_COOKIE, cookie(peer, &headers, "", 0))]);
+    let gone = AppendHeaders([(header::SET_COOKIE, cookie(line, &headers, "", 0))]);
     let pass = app.gate.doors().map(|doors| doors::gone(doors));
     (gone, pass, "Signed out.").into_response()
 }
 
 /// The session cookie, `Secure` when the request came over https, to here or to a proxy in
 /// front. Only the cookie's flags trust that header.
-fn cookie(peer: Peer, headers: &HeaderMap, id: &str, seconds: u64) -> String {
+fn cookie(line: Line, headers: &HeaderMap, id: &str, seconds: u64) -> String {
     let proxied = headers
         .get("x-forwarded-proto")
         .and_then(|value| value.to_str().ok());
-    let https = peer.tls || proxied.is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"));
+    let https = line.tls || proxied.is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"));
     let secure = if https { "; Secure" } else { "" };
     format!(
         "{}={id}; Path=/; Max-Age={seconds}; HttpOnly; SameSite=Strict{secure}",

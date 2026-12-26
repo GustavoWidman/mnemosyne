@@ -91,7 +91,7 @@ impl World {
         };
         let (token, _) = auth::mint("nobody").unwrap();
         let addresses = Addresses::new(SITE, Some(APPS), TAILNET).unwrap();
-        let names = Names::new(addresses.names());
+        let names = Names::new(Vec::new(), addresses.names());
         let dir = tempfile::tempdir().unwrap();
         let passes = Passes::open(&dir.path().join("passes.sqlite")).unwrap();
         let mut gate = Gate::new(Access::Tailnet, Tokens::default(), None, whois, names)

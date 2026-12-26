@@ -22,6 +22,8 @@ use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 use tokio_util::either::Either;
 
+use crate::auth::Line;
+
 /// The first byte of a TLS handshake record.
 const HANDSHAKE_RECORD: u8 = 0x16;
 
@@ -175,17 +177,10 @@ impl axum::serve::Listener for Listener {
     }
 }
 
-/// The other end of a request's connection.
-#[derive(Clone, Copy, Debug)]
-pub struct Peer {
-    pub address: SocketAddr,
-    pub tls: bool,
-}
-
-impl Connected<IncomingStream<'_, Listener>> for Peer {
+impl Connected<IncomingStream<'_, Listener>> for Line {
     fn connect_info(stream: IncomingStream<'_, Listener>) -> Self {
         Self {
-            address: *stream.remote_addr(),
+            from: *stream.remote_addr(),
             tls: matches!(stream.io(), Either::Right(_)),
         }
     }
