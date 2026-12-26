@@ -112,7 +112,8 @@ export class Tailnet {
 		readonly site: string,
 		readonly tailnet: string,
 		private server: Server,
-		private others: { close(): void }[]
+		private others: { close(): void }[],
+		private dir: string
 	) {}
 
 	static async start() {
@@ -129,11 +130,12 @@ export class Tailnet {
 		const proxies = ['203.0.113.7', '100.64.0.1'].map((caller, i) =>
 			proxy(caller, server.port).listen(ports[i], '127.0.0.1')
 		);
-		return new Tailnet(site, tailnet, server, [tailscaled, ...proxies]);
+		return new Tailnet(site, tailnet, server, [tailscaled, ...proxies], dir);
 	}
 	async remove() {
 		await this.server.remove();
 		for (const other of this.others) other.close();
+		rmSync(this.dir, { recursive: true });
 	}
 }
 /** What stands in front of the server at `port` and says that `caller` calls. */
@@ -179,6 +181,10 @@ export const test = base.extend<Fixtures, { server: Server }>({
 	open: async ({ page, server }, use) => {
 		const errors: string[] = [];
 		page.on('pageerror', (error) => errors.push(error.message));
+		page.on('console', (said) => {
+			if (said.type() === 'error' && said.text().includes('Content Security Policy'))
+				errors.push(said.text());
+		});
 		await use(async (path = '/') => {
 			await page.goto(new URL(path, server.url).href);
 			await page.locator('.sentence[data-on]').first().waitFor();
