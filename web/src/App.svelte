@@ -34,6 +34,11 @@
 		if (replica.bank) localStorage.setItem(LAST, name);
 	}
 	function go(name: string) {
+		const from = desk.replica?.name;
+		if (from && !bankOf(location.pathname)) {
+			// the way back leads to this bank, whichever one is the page's own choice by then
+			history.replaceState(history.state, '', pathOf(from) + location.hash);
+		}
 		if (bankOf(location.pathname) !== name) history.pushState(null, '', pathOf(name));
 		void open(name);
 	}
