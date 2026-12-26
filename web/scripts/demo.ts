@@ -354,11 +354,11 @@ for (let size = 2; size <= MEMORIES; size *= 2) {
 	}
 }
 
-const bank: Rows = {
+export const demo: Rows = {
 	bank: 'default',
 	epoch: 0,
 	mark: memories.length + summaries.length,
 	knobs: { wake_lines: 96, entry_bytes: BYTES, part_bytes: 20_000, part_lines: 500 },
 	...{ origins, memories, summaries }
 };
-console.log(JSON.stringify(bank));
+if (import.meta.main) console.log(JSON.stringify(demo));
