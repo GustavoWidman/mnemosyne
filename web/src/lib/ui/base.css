@@ -1,0 +1,126 @@
+/* The colours of the ground, the text and the accent are those of strata/ink.ts. */
+:root {
+	color-scheme: light dark;
+	--ground: light-dark(oklch(0.985 0.003 120), oklch(0.165 0.006 120));
+	--raised: light-dark(oklch(0.955 0.007 115), oklch(0.215 0.009 115));
+	--press: light-dark(oklch(0.92 0.011 115), oklch(0.265 0.012 115));
+	--text: light-dark(oklch(0.24 0.018 100), oklch(0.93 0.012 110));
+	--soft: light-dark(oklch(0.46 0.022 100), oklch(0.7 0.018 110));
+	--accent: light-dark(oklch(0.5 0.19 258), oklch(0.72 0.15 252));
+	--mark: light-dark(oklch(0.8 0.1 252), oklch(0.45 0.13 255));
+	--line: light-dark(oklch(0.24 0.018 100 / 0.12), oklch(0.93 0.012 110 / 0.14));
+	--ease: cubic-bezier(0.23, 1, 0.32, 1);
+	--sans: 'Instrument Sans', system-ui, sans-serif;
+	--mono: 'Geist Mono', ui-monospace, monospace;
+	/* the height of a control */
+	--ctl: 34px;
+}
+@media (pointer: coarse) {
+	:root {
+		--ctl: 44px;
+	}
+}
+
+* {
+	box-sizing: border-box;
+	margin: 0;
+	padding: 0;
+}
+html {
+	/* installed on an iPhone, the page is laid out as if the status bar were part of it */
+	height: calc(100% + env(safe-area-inset-top));
+	background: var(--ground);
+	overflow: hidden;
+	overscroll-behavior: none;
+	-webkit-text-size-adjust: 100%;
+}
+body {
+	color: var(--text);
+	font: 14px/1.4 var(--sans);
+	-webkit-font-smoothing: antialiased;
+	-webkit-tap-highlight-color: transparent;
+}
+button,
+input,
+select {
+	font: inherit;
+	color: inherit;
+	background: none;
+	border: 0;
+	border-radius: 0;
+}
+button {
+	cursor: pointer;
+	touch-action: manipulation;
+	user-select: none;
+	-webkit-user-select: none;
+}
+button:disabled {
+	color: var(--soft);
+	opacity: 0.45;
+	cursor: default;
+}
+ol {
+	list-style: none;
+}
+mark {
+	color: inherit;
+	background: var(--mark);
+	border-radius: 2px;
+}
+::selection {
+	background: var(--mark);
+}
+:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+
+/* the ids, the time and the writer of a line */
+.ids {
+	display: block;
+	font: 500 11px/18px var(--mono);
+	letter-spacing: -0.01em;
+	color: var(--soft);
+	white-space: pre;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+/* a control of the header or the footer */
+.ctl {
+	flex: none;
+	height: var(--ctl);
+	min-width: var(--ctl);
+	display: grid;
+	place-items: center;
+	border-radius: 8px;
+	transition: transform 140ms var(--ease);
+}
+.ctl:not(:disabled):active {
+	transform: scale(0.96);
+}
+@media (hover: hover) {
+	.ctl:not(:disabled, [aria-pressed='true']):hover {
+		background: var(--raised);
+	}
+}
+/* a word of a sentence that does something */
+.link {
+	color: inherit;
+	border-radius: 3px;
+	text-decoration: underline;
+	text-decoration-color: var(--line);
+	text-underline-offset: 3px;
+}
+@media (hover: hover) {
+	.link:hover {
+		color: var(--text);
+		text-decoration-color: currentColor;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	* {
+		transition: none !important;
+	}
+}
