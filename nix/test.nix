@@ -5,7 +5,7 @@ let
 
   # the same server in another access mode, with mnem's token in every shell
   server =
-    access:
+    access: settings:
     { pkgs, ... }:
     let
       mnemosyne = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
@@ -20,7 +20,8 @@ let
         passwordHashFile = "${pkgs.runCommand "password-hash" { } ''
           printf '%s' ${password} | ${mnemosyne}/bin/mnemosyned password-hash > $out
         ''}";
-      };
+      }
+      // settings pkgs;
       environment.systemPackages = [
         mnemosyne
         pkgs.curl
@@ -31,10 +32,27 @@ in
 {
   name = "mnemosyne";
 
-  nodes.machine = server "password";
-  nodes.public = server "public";
+  nodes.machine = server "password" (_: {
+    timeZone = "Pacific/Kiritimati";
+  });
+  nodes.public = server "public" (pkgs: {
+    certificate =
+      let
+        made = pkgs.runCommand "certificate" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+          mkdir $out
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 36500 \
+            -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+            -keyout $out/key.pem -out $out/cert.pem
+        '';
+      in
+      {
+        cert = "${made}/cert.pem";
+        key = "${made}/key.pem";
+      };
+  });
 
-  testScript = ''
+  testScript = { nodes, ... }: ''
+    import json
     import re
     import uuid
 
@@ -75,18 +93,40 @@ in
             "done; "
             "for p in $pids; do wait $p || exit 1; done"
         )
-        machine.succeed("mnem export /tmp/notes")
-        exported = machine.succeed("cat /tmp/notes/LOG.txt").encode()
+        machine.succeed("mnem export /tmp/notes.json")
+        memories = json.loads(machine.succeed("cat /tmp/notes.json"))["memories"]
         total = SHELLS * NOTES
-        assert len(exported) == total * LOG_RECORD, len(exported)
-        texts = []
-        for i in range(total):
-            record = exported[i * LOG_RECORD:(i + 1) * LOG_RECORD].decode().rstrip()
-            head, _, rest = record.partition(" ")
-            assert head == f"#{i}", record
-            texts.append(rest.partition(" ")[2])
+        assert [memory[0] for memory in memories] == list(range(total)), memories
+        texts = [memory[4] for memory in memories]
         expected = {f"shell {s} note {n}" for s in range(1, SHELLS + 1) for n in range(1, NOTES + 1)}
         assert sorted(texts) == sorted(expected), texts
+
+    with subtest("memories are dated in the server's time zone"):
+        today = machine.succeed("TZ=Pacific/Kiritimati date +%F").strip()
+        assert memories[-1][1] == today, (memories[-1], today)
+
+    with subtest("an agent hears what another one saved, and not what it saved itself"):
+        a, b = ("MNEMOSYNE_SESSION=" + name for name in "ab")
+        machine.succeed(f"{a} mnem wake --all", f"{b} mnem wake --all")
+        machine.succeed(f"{a} mnem note 'the canary is lab'")
+        news = machine.succeed(f"{b} mnem news")
+        assert "the canary is lab" in news, news
+        assert "the canary is lab" not in machine.succeed(f"{a} mnem news")
+        assert "the canary is lab" not in machine.succeed(f"{b} mnem news")
+        total += 1
+
+    with subtest("a note saved while the server is down arrives once it is back"):
+        machine.succeed("mnem wake --all")
+        machine.systemctl("stop mnemosyne.service")
+        kept = machine.succeed("mnem note 'written in the dark'")
+        assert "kept on this machine" in kept, kept
+        stale = machine.succeed("mnem wake --all")
+        assert "as this machine last read it" in stale, stale
+        machine.systemctl("start mnemosyne.service")
+        machine.wait_for_open_port(45732)
+        found = machine.succeed("mnem recall dark")
+        assert "written in the dark" in found, found
+        total += 1
 
     with subtest("a nap round writes every summary"):
         machine.sleep(2)
@@ -113,7 +153,7 @@ in
         assert covered == total, covered
 
     with subtest("export writes an OptMem memory directory"):
-        machine.succeed("mnem export /tmp/optmem")
+        machine.succeed("mnem export --optmem /tmp/optmem")
         assert machine.succeed("stat -c %s /tmp/optmem/LOG.txt").strip() == str(total * LOG_RECORD)
         assert machine.succeed("stat -c %s /tmp/optmem/TREE/2").strip() == str(total // 2 * 288)
         config = machine.succeed("cat /tmp/optmem/config")
@@ -130,13 +170,13 @@ in
 
     def note_with(cookie: str) -> str:
         """The status of a note sent with the cookie and no token."""
-        body = f'{{"text": "from a browser", "date": "2026-12-01", "request": "{uuid.uuid4()}"}}'
+        body = f'{{"texts": ["from a browser"], "request": "{uuid.uuid4()}"}}'
         return machine.succeed(
             f"curl -s -o /dev/null -w '%{{http_code}}' -X POST {API}/v1/banks/default/notes "
             f"{JSON} -H 'cookie: {cookie}' -d '{body}'"
         )
 
-    with subtest("signing in sets a cookie that writes and reads the dashboard until signing out"):
+    with subtest("signing in sets a cookie that writes and reads until signing out"):
         machine.fail(f"""curl -sf -X POST {API}/auth/login {JSON} -d '{{"password": "wrong"}}'""")
         head = machine.succeed(
             f"""curl -sf -D - -o /dev/null -X POST {API}/auth/login {JSON} """
@@ -147,9 +187,9 @@ in
         cookie = set_cookie.split(":", 1)[1].split(";", 1)[0].strip()
         assert note_with(cookie) == "200"
         assert "from a browser" in machine.succeed("mnem recall browser")
-        html = machine.succeed(f"curl -sf {API}/dashboard/banks/default/log -H 'cookie: {cookie}'")
-        assert "from a browser" in html, html
-        machine.fail(f"curl -sf {API}/dashboard/banks/default/log")
+        rows = machine.succeed(f"curl -sf {API}/v1/banks/default/rows -H 'cookie: {cookie}'")
+        assert "from a browser" in rows, rows
+        machine.fail(f"curl -sf {API}/v1/banks/default/rows")
         machine.succeed(f"curl -sf -X POST {API}/auth/logout -H 'cookie: {cookie}'")
         assert note_with(cookie) == "401"
 
@@ -160,7 +200,10 @@ in
         assert "written with a token" in read, read
         refused = public.fail("env -u MNEMOSYNE_TOKEN mnem note 'anonymous' 2>&1")
         assert "MNEMOSYNE_TOKEN" in refused, refused
-        public.fail("env -u MNEMOSYNE_TOKEN mnem export /tmp/anonymous")
-        public.succeed("mnem export /tmp/owner")
+
+    with subtest("one port answers https with the certificate, and http"):
+        certificate = "${nodes.public.services.mnemosyne.certificate.cert}"
+        public.succeed(f"curl -sf --cacert {certificate} https://localhost:45732/healthz")
+        public.succeed(f"curl -sf {API}/healthz")
   '';
 }

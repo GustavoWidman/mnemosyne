@@ -1,6 +1,7 @@
 {
   config,
   lib,
+  pkgs,
   ...
 }:
 let
@@ -38,6 +39,11 @@ in
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ] ++ tailscale;
       after = [ "network-online.target" ] ++ tailscale;
+
+      environment = lib.optionalAttrs (cfg.timeZone != null) {
+        TZ = cfg.timeZone;
+        TZDIR = "${pkgs.tzdata}/share/zoneinfo";
+      };
 
       serviceConfig = {
         ExecStart = lib.escapeShellArgs (

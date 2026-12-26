@@ -30,9 +30,52 @@ in
       ];
       description = ''
         Addresses to listen on, all on `port`: say, this machine's tailnet address for agents
-        and loopback for a proxy that terminates TLS in front of it. mnemosyned speaks plain
-        http.
+        and loopback for a proxy in front of it. Each speaks plain http, and with `certificate`
+        https on the same port.
       '';
+    };
+
+    certificate = mkOption {
+      type = types.nullOr (
+        types.submodule {
+          options = {
+            cert = mkOption {
+              type = types.str;
+              description = "The certificate and its chain, as a PEM file.";
+            };
+            key = mkOption {
+              type = types.str;
+              description = "The certificate's private key, as a PEM file.";
+            };
+          };
+        }
+      );
+      default = null;
+      example = {
+        cert = "/var/lib/acme/memory.example.com/fullchain.pem";
+        key = "/var/lib/acme/memory.example.com/key.pem";
+      };
+      description = ''
+        The TLS certificate to serve. mnemosyned reads both files itself, so its user must be
+        able to, and reads them again when they change.
+      '';
+    };
+
+    names = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [ "memory.example.com" ];
+      description = ''
+        Public names tailnet nodes may reach the server by. Its addresses, names with no dot
+        and names under ts.net need no mention.
+      '';
+    };
+
+    timeZone = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "America/Sao_Paulo";
+      description = "The time zone memories are dated in. The machine's own, when null.";
     };
 
     access = mkOption {
@@ -137,6 +180,16 @@ in
       cfg.access
       "--tailscale-socket"
       cfg.tailscaleSocket
+    ]
+    ++ lib.concatMap (name: [
+      "--name"
+      name
+    ]) cfg.names
+    ++ lib.optionals (cfg.certificate != null) [
+      "--certificate"
+      cfg.certificate.cert
+      "--certificate-key"
+      cfg.certificate.key
     ]
     ++ lib.optionals (cfg.tailnetCapability != null) [
       "--tailnet-capability"
