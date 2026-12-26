@@ -1,4 +1,4 @@
-use super::Block;
+use super::{Block, Range};
 
 /// How a reply phrases the command it asks the reader to run next.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,17 +24,19 @@ pub enum Command {
         mark: u64,
     },
     Note,
+    /// Read what others wrote, from this memory on.
+    News(Option<u64>),
     /// Get the prompt for the next block to compress.
     NextNap,
     /// Save the summary of a block.
     Nap(Block),
-    /// Open a block into its two halves.
-    Zoom(Block),
+    /// Open a block or any range into its pieces.
+    Zoom(Range),
     Recall,
 }
 
 const LINE: &str = "<one line>";
-const PATTERN: &str = "<pattern>";
+const WORDS: &str = "<words>";
 
 impl Voice {
     pub fn say(&self, command: Command) -> String {
@@ -46,10 +48,12 @@ impl Voice {
                     Command::Wake => "wake".to_owned(),
                     Command::WakePart { part, mark } => format!("wake {part} {mark}"),
                     Command::Note => format!("note \"{LINE}\""),
+                    Command::News(None) => "news".to_owned(),
+                    Command::News(Some(since)) => format!("news {since}"),
                     Command::NextNap => "nap".to_owned(),
                     Command::Nap(block) => format!("nap {block} \"{LINE}\""),
-                    Command::Zoom(block) => format!("zoom {block}"),
-                    Command::Recall => format!("recall \"{PATTERN}\""),
+                    Command::Zoom(range) => format!("zoom {range}"),
+                    Command::Recall => format!("recall {WORDS}"),
                 };
                 format!("{program} {args}")
             }
@@ -59,10 +63,12 @@ impl Voice {
                 Command::Wake => "wake()".to_owned(),
                 Command::WakePart { part, mark } => format!("wake(part={part}, mark={mark})"),
                 Command::Note => format!("note(text=\"{LINE}\")"),
+                Command::News(None) => "news()".to_owned(),
+                Command::News(Some(since)) => format!("news(since={since})"),
                 Command::NextNap => "nap()".to_owned(),
                 Command::Nap(block) => format!("nap(block=\"{block}\", text=\"{LINE}\")"),
-                Command::Zoom(block) => format!("zoom(block=\"{block}\")"),
-                Command::Recall => format!("recall(pattern=\"{PATTERN}\")"),
+                Command::Zoom(range) => format!("zoom(range=\"{range}\")"),
+                Command::Recall => format!("recall(query=\"{WORDS}\")"),
             },
         }
     }

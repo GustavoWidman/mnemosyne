@@ -9,13 +9,12 @@ use std::time::Duration;
 
 use argon2::password_hash::PasswordHasher;
 use argon2::{Algorithm, Argon2, Params, Version};
-use common::{AGENT, Server, ok, prompted};
-use mnemosyne::api::Dump;
+use common::{AGENT, Server, new_note, note, ok, prompted, wake, writers};
+use mnemosyne::api::{Search, WakeQuery};
 use mnemosyne::auth::{Access, GUESSES, Password};
 use mnemosyne::client::Answer;
-use uuid::Uuid;
+use mnemosyne::identity::Identity;
 
-const DAY: &str = "2026-12-01";
 const PASSWORD: &str = "correct horse";
 
 fn password() -> Password {
@@ -48,26 +47,13 @@ fn login(server: &Server, password: &str, https: bool) -> ureq::http::Response<u
 }
 
 fn note_with_cookie(server: &Server, cookie: &str) -> u16 {
-    let note =
-        serde_json::json!({ "text": "from a browser", "date": DAY, "request": Uuid::now_v7() });
     agent()
         .post(format!("{}/v1/banks/bank/notes", server.url))
         .header("cookie", cookie)
-        .send_json(note)
+        .send_json(new_note("from a browser"))
         .unwrap()
         .status()
         .as_u16()
-}
-
-fn sources(database: &Path) -> Vec<String> {
-    let db = rusqlite::Connection::open(database).unwrap();
-    let mut rows = db
-        .prepare("SELECT source FROM memories ORDER BY id")
-        .unwrap();
-    rows.query_map([], |row| row.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect()
 }
 
 fn refused(answer: Answer, status: u16) -> String {
@@ -81,38 +67,29 @@ fn reads_are_open_and_writes_refused_on_a_public_server() {
     let (owner, anyone) = (server.client("bank"), server.anonymous("bank"));
     ok(owner.init().unwrap());
     for n in 0..2 {
-        ok(owner
-            .note(&format!("memory {n}"), DAY, Uuid::now_v7())
-            .unwrap());
+        note(&owner, &format!("memory {n}"));
     }
 
-    ok(anyone.wake(None, None).unwrap());
+    wake(&anyone);
     ok(anyone.zoom("0-1").unwrap());
-    ok(anyone.recall("memory").unwrap());
+    ok(anyone.recall(&Search::default()).unwrap());
+    ok(anyone.news(None).unwrap());
+    ok(anyone.status().unwrap());
     ok(anyone.config(&[]).unwrap());
+    let rows = anyone.export().unwrap().unwrap();
+    assert_eq!(rows.memories.len(), 2);
 
-    let dump = Dump {
-        knobs: Default::default(),
-        memories: Vec::new(),
-        summaries: Vec::new(),
-    };
     for write in [
         anyone.init(),
-        anyone.note("anonymous", DAY, Uuid::now_v7()),
+        anyone.note(&new_note("anonymous")),
         anyone.next_nap(),
         anyone.nap("0-1", "anonymous summary"),
         anyone.forget("0-1"),
         anyone.config(&["wake_lines=8".to_owned()]),
-        anyone.import(&dump),
+        anyone.import(&rows),
     ] {
         refused(write.unwrap(), 401);
     }
-    let export = anyone.export().unwrap().unwrap_err();
-    assert_eq!(
-        export.status, 401,
-        "export hands over everything: {}",
-        export.body
-    );
 }
 
 #[test]
@@ -120,13 +97,13 @@ fn a_public_reader_is_never_handed_a_compression() {
     let server = Server::with(Duration::ZERO, Access::Public, None);
     let (owner, anyone) = (server.client("bank"), server.anonymous("bank"));
     ok(owner.init().unwrap());
-    ok(owner.note("first", DAY, Uuid::now_v7()).unwrap());
-    ok(owner.note("second", DAY, Uuid::now_v7()).unwrap());
+    note(&owner, "first");
+    note(&owner, "second");
 
-    let read = ok(anyone.wake(None, None).unwrap());
+    let read = wake(&anyone);
     assert!(read.ends_with("End of memory."), "{read}");
     assert_eq!(prompted(&read), None, "{read}");
-    let read = ok(owner.wake(None, None).unwrap());
+    let read = wake(&owner);
     assert_eq!(prompted(&read).as_deref(), Some("0-1"), "{read}");
 }
 
@@ -141,20 +118,16 @@ fn a_password_server_lets_in_a_token_and_says_what_to_set_otherwise() {
         .unwrap();
     assert_eq!(missing.status(), 401);
     assert_eq!(missing.headers()["www-authenticate"], "Bearer");
-    let text = refused(anyone.wake(None, None).unwrap(), 401);
+    let text = refused(anyone.wake(&WakeQuery::default()).unwrap(), 401);
     assert!(text.contains("MNEMOSYNE_TOKEN"), "{text}");
 
-    let wrong =
-        mnemosyne::client::Client::new(&server.url, &"bank".parse().unwrap(), "mnem", Some("nope"));
+    let wrong = server.connect("bank", Some("nope"), &Identity::default());
     let text = refused(wrong.init().unwrap(), 401);
     assert!(text.contains("no such token"), "{text}");
 
     ok(server.client("bank").init().unwrap());
-    ok(server
-        .client("bank")
-        .note("hello", DAY, Uuid::now_v7())
-        .unwrap());
-    assert_eq!(sources(&server.database), [AGENT]);
+    note(&server.client("bank"), "hello");
+    assert_eq!(writers(&server.database), [AGENT]);
 }
 
 #[test]
@@ -182,11 +155,8 @@ fn signing_in_sets_a_cookie_that_writes_until_signing_out() {
 
     let cookie = set.split(';').next().unwrap().to_owned();
     assert_eq!(note_with_cookie(&server, &cookie), 200);
-    ok(server
-        .client("bank")
-        .note("from an agent", DAY, Uuid::now_v7())
-        .unwrap());
-    assert_eq!(sources(&server.database), ["session", AGENT]);
+    note(&server.client("bank"), "from an agent");
+    assert_eq!(writers(&server.database), ["session", AGENT]);
 
     let out = agent()
         .post(format!("{}/auth/logout", server.url))

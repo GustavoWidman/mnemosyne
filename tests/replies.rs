@@ -1,6 +1,6 @@
 use mnemosyne::core::{
-    Block, Date, Entry, Error, InMemory, Knobs, MemoryId, Part, Pattern, Recall, Refusal, View,
-    Voice, cover, next_nap,
+    Block, Date, Ending, Entry, Error, Gaps, InMemory, Knobs, Memory, MemoryId, Origin, Part,
+    Query, Range, Recall, Refusal, Snapshot, View, Voice, attributed, cover,
 };
 
 fn cli() -> Voice {
@@ -37,12 +37,19 @@ fn note(memory: &mut InMemory, bytes: usize) -> MemoryId {
 }
 
 fn next_id(memory: &InMemory) -> u64 {
-    use mnemosyne::core::Snapshot;
     memory.memory_count().unwrap()
 }
 
+fn next_nap(memory: &InMemory) -> Option<Block> {
+    Gaps::read(memory).unwrap().pending().next()
+}
+
+fn range(id: &str) -> Range {
+    id.parse().unwrap()
+}
+
 fn summarize(memory: &mut InMemory, upto: u64, bytes: usize) {
-    while let Some(next) = next_nap(memory).unwrap() {
+    while let Some(next) = next_nap(memory) {
         if next.end() > upto {
             break;
         }
@@ -59,8 +66,15 @@ fn view<'a>(memory: &'a InMemory, knobs: &'a Knobs, voice: &'a Voice) -> View<'a
     }
 }
 
-fn nothing() -> Result<Option<String>, std::convert::Infallible> {
-    Ok(None)
+fn nothing() -> Result<Ending, std::convert::Infallible> {
+    Ok(Ending::default())
+}
+
+fn prompt(prompt: Option<String>) -> Result<Ending, std::convert::Infallible> {
+    Ok(Ending {
+        prompt,
+        ..Ending::default()
+    })
 }
 
 fn last_line(text: &str) -> &str {
@@ -207,8 +221,8 @@ fn the_whole_document_is_every_part_with_nothing_between_them() {
         .collect();
     let mut expected = lines.join("\n");
     expected.push_str("\nEnd of memory.\n\nA prompt.");
-    let prompt = || Ok::<_, std::convert::Infallible>(Some("A prompt.".to_owned()));
-    let whole = view(&memory, &knobs, &voice).wake(Part::All, prompt);
+    let ending = || prompt(Some("A prompt.".to_owned()));
+    let whole = view(&memory, &knobs, &voice).wake(Part::All, ending);
     assert_eq!(whole.unwrap(), expected);
 
     let empty = InMemory::new();
@@ -252,11 +266,11 @@ fn the_last_part_ends_with_the_compression_prompt_it_is_handed() {
     ];
     for (voice, save) in voices().iter().zip(expected) {
         let view = view(&memory, &knobs, voice);
-        let next = next_nap(&memory).unwrap();
+        let next = next_nap(&memory);
         assert_eq!(next, Some(block("0-1")));
         let text = view
             .wake(Part::Number(1), || {
-                next.map(|b| view.compression(b)).transpose()
+                prompt(next.map(|b| view.compression(b).unwrap()))
             })
             .unwrap();
         assert!(
@@ -316,31 +330,94 @@ fn wake_refuses_a_missing_part() {
 }
 
 #[test]
-fn zoom_opens_a_block_into_its_halves() {
-    let mut memory = memories(7, 0);
-    memory.save(block("0-1"), entry("first pair")).unwrap();
-    let knobs = Knobs::default();
-    let voice = cli();
+fn a_wake_that_has_to_fit_gets_coarser_and_keeps_the_newest_whole() {
+    let mut memory = memories(1000, 200);
+    summarize(&mut memory, 1000, 200);
+    let (knobs, voice) = (Knobs::default(), cli());
     let view = view(&memory, &knobs, &voice);
+    let whole = view.wake(Part::All, nothing).unwrap();
+    for bytes in [2_000, 9_000, 15_000] {
+        let text = view.wake(Part::Fit(bytes), nothing).unwrap();
+        assert!(text.len() <= bytes, "{} of {bytes} bytes", text.len());
+        assert!(text.len() > bytes / 2, "{} of {bytes} bytes", text.len());
+        assert!(text.contains("\n#999 "), "the newest memory is whole");
+        assert!(text.starts_with("#0-"), "and the oldest is still there");
+    }
+    assert_eq!(view.wake(Part::Fit(1 << 20), nothing).unwrap(), whole);
+}
+
+#[test]
+fn a_wake_ends_with_the_projects_newest_memories_that_it_folded() {
+    let mut memory = memories(64, 0);
+    summarize(&mut memory, 64, 0);
+    let knobs = Knobs {
+        wake_lines: 8,
+        ..Knobs::default()
+    };
+    let project = |ids: &[u64]| -> Vec<Memory> {
+        let memories = ids.iter().map(|id| memory.memory(MemoryId(*id)).unwrap());
+        memories.collect()
+    };
+    let wake = |ids: &[u64]| {
+        let ending = || {
+            Ok(Ending {
+                project: Some(("coeus".to_owned(), project(ids))),
+                prompt: None,
+            })
+        };
+        let voice = cli();
+        view(&memory, &knobs, &voice)
+            .wake(Part::Number(1), ending)
+            .unwrap()
+    };
+    let text = wake(&[3, 20, 63]);
+    assert_eq!(text.matches("#63 ").count(), 1, "{text}");
+    let end = "\nThe latest in coeus that the summaries above fold:\n\
+               #3 2026-12-01 memory 3\n#20 2026-12-01 memory 20\nEnd of memory.";
+    assert!(text.ends_with(end), "{text}");
+    assert!(!wake(&[63]).contains("coeus"), "nothing was folded");
+}
+
+#[test]
+fn zoom_opens_a_range_into_pieces_of_one_size() {
+    let mut memory = memories(70, 0);
+    summarize(&mut memory, 70, 0);
+    let (knobs, voice) = (Knobs::default(), cli());
+    let view = view(&memory, &knobs, &voice);
+    let opened = |id: &str| -> Vec<String> {
+        let text = view.zoom(range(id)).unwrap();
+        let ids = text.lines().map(|line| line.split(' ').next().unwrap());
+        ids.map(str::to_owned).collect()
+    };
+    let fours: Vec<String> = (0..16)
+        .map(|i| format!("#{}-{}", i * 4, i * 4 + 3))
+        .collect();
+    assert_eq!(opened("0-63"), fours);
+    assert_eq!(opened("6-7"), ["#6", "#7"]);
+    assert_eq!(opened("9-11"), ["#9", "#10", "#11"], "any run opens");
+    let around: Vec<String> = (16..32).map(|i| format!("#{i}")).collect();
+    assert_eq!(opened("20"), around, "one memory opens as those around it");
+    let last: Vec<String> = (64..70).map(|i| format!("#{i}")).collect();
+    assert_eq!(opened("64-127"), last, "what is not there yet is left out");
     assert_eq!(
-        view.zoom(block("0-3")).unwrap(),
-        "#0-1 first pair\n#2-3 has no summary yet. Open it: mnem zoom 2-3"
-    );
-    assert_eq!(
-        view.zoom(block("2-3")).unwrap(),
-        "#2 2026-12-01 memory 2\n#3 2026-12-01 memory 3"
-    );
-    assert_eq!(
-        view.zoom(block("6-7")).unwrap(),
-        "#6 2026-12-01 memory 6",
-        "the half past the last memory is left out"
-    );
-    assert_eq!(
-        view.zoom(block("8-15")),
+        view.zoom(range("72-79")),
         Err(Error::Refused(Refusal::Outside {
-            block: block("8-15"),
-            len: 7
+            range: range("72-79"),
+            len: 70
         }))
+    );
+}
+
+#[test]
+fn zoom_names_the_command_that_opens_a_block_with_no_summary() {
+    let mut memory = memories(64, 0);
+    summarize(&mut memory, 64, 0);
+    memory.forget(block("4-7"));
+    let (knobs, voice) = (Knobs::default(), cli());
+    let text = view(&memory, &knobs, &voice).zoom(range("0-63")).unwrap();
+    assert_eq!(
+        text.lines().nth(1).unwrap(),
+        "#4-7 has no summary yet. Open it: mnem zoom 4-7"
     );
 }
 
@@ -350,7 +427,7 @@ fn every_refusal_ends_with_a_command_in_both_voices() {
         Refusal::Future { mark: 9, now: 3 },
         Refusal::NoPart { part: 4, parts: 2 },
         Refusal::Outside {
-            block: block("8-15"),
+            range: range("8-15"),
             len: 3,
         },
         Refusal::Incomplete {
@@ -360,8 +437,8 @@ fn every_refusal_ends_with_a_command_in_both_voices() {
         Refusal::Saved {
             block: block("0-1"),
         },
-        Refusal::OutOfOrder {
-            block: block("2-3"),
+        Refusal::Early {
+            block: block("0-3"),
         },
     ];
     for refusal in refusals {
@@ -383,13 +460,15 @@ fn a_saved_note_or_summary_hands_over_the_next_compression() {
     let mut memory = memories(1, 0);
     let knobs = Knobs::default();
     let id = note(&mut memory, 0);
-    let next = next_nap(&memory).unwrap();
-    let text = view(&memory, &knobs, &cli()).noted(id, next).unwrap();
+    let next = next_nap(&memory);
+    let text = view(&memory, &knobs, &cli())
+        .noted(id, 1, None, next)
+        .unwrap();
     assert!(text.starts_with("Saved as #1.\n\nCompress #0-1"));
     assert_eq!(last_line(&text), "Save it: mnem nap 0-1 \"<one line>\"");
 
     memory.save(block("0-1"), entry("pair")).unwrap();
-    let next = next_nap(&memory).unwrap();
+    let next = next_nap(&memory);
     let text = view(&memory, &knobs, &Voice::Mcp)
         .saved(block("0-1"), next)
         .unwrap();
@@ -399,47 +478,142 @@ fn a_saved_note_or_summary_hands_over_the_next_compression() {
     );
 }
 
-fn recall(memory: &InMemory, pattern: &str, knobs: &Knobs) -> String {
-    use mnemosyne::core::Snapshot;
-    let mut recall = Recall::new(pattern.parse().unwrap(), knobs);
-    for id in 0..memory.memory_count().unwrap() {
-        recall.offer(&memory.memory(MemoryId(id)).unwrap());
+fn recall(texts: &[&str], terms: &[&str], limit: Option<usize>, knobs: &Knobs) -> String {
+    let run = |recall: &mut Recall| {
+        for (id, text) in texts.iter().enumerate() {
+            recall.offer(&format!("#{id} 2026-12-01 {text}"));
+        }
+    };
+    let mut recall = Recall::new(Query::new(terms), limit, knobs);
+    run(&mut recall);
+    if let Some(mut words) = recall.reword() {
+        run(&mut words);
+        recall = words;
     }
     recall.render(&cli())
 }
 
-#[test]
-fn recall_matches_the_memory_line_ignoring_case() {
-    let memory = memories(12, 0);
-    let knobs = Knobs::default();
-    assert_eq!(
-        recall(&memory, "MEMORY 1[01]$", &knobs),
-        "#10 2026-12-01 memory 10\n#11 2026-12-01 memory 11\n2 matches."
-    );
-    assert_eq!(
-        recall(&memory, "^#3 ", &knobs),
-        "#3 2026-12-01 memory 3\n1 match."
-    );
-    assert_eq!(recall(&memory, "nothing", &knobs), "No memory matches.");
+const TEXTS: [&str; 5] = [
+    "the nightly backup of oracle-1 goes to lab",
+    "phoebe pages when a backup fails",
+    "Oracle-1 runs its own kernel",
+    "oracle-2 keeps the mail",
+    "a (strange) line",
+];
+
+fn found(terms: &[&str]) -> String {
+    recall(&TEXTS, terms, None, &Knobs::default())
 }
 
 #[test]
-fn recall_keeps_the_newest_matches_that_fit_one_part() {
-    let memory = memories(12, 0);
+fn recall_wants_every_term_in_any_order_and_any_case() {
+    assert_eq!(
+        found(&["BACKUP"]),
+        "#0 2026-12-01 the nightly backup of oracle-1 goes to lab\n\
+         #1 2026-12-01 phoebe pages when a backup fails\n2 matches."
+    );
+    assert_eq!(
+        found(&["lab", "backup"]),
+        "#0 2026-12-01 the nightly backup of oracle-1 goes to lab\n1 match."
+    );
+    assert_eq!(
+        found(&["^#3 "]),
+        "#3 2026-12-01 oracle-2 keeps the mail\n1 match.",
+        "the id and the date are part of the line"
+    );
+    assert_eq!(found(&["nothing"]), "No memory matches.");
+}
+
+#[test]
+fn recall_tries_the_words_of_a_phrase_nothing_holds_as_written() {
+    assert_eq!(
+        found(&["oracle-1 backup"]),
+        "No memory matches \"oracle-1 backup\" as written. These match every word:\n\
+         #0 2026-12-01 the nightly backup of oracle-1 goes to lab\n1 match."
+    );
+    assert!(
+        found(&["own kernel"]).starts_with("#2 "),
+        "a phrase that is there"
+    );
+}
+
+#[test]
+fn recall_falls_back_to_the_memories_that_match_most() {
+    assert_eq!(
+        found(&["oracle", "backup", "tape"]),
+        "No memory matches all of \"oracle\", \"backup\", \"tape\". These match 2 of the 3:\n\
+         #0 2026-12-01 the nightly backup of oracle-1 goes to lab\n1 match."
+    );
+    assert_eq!(
+        found(&["kernel", "tape", "robot"]),
+        "No memory matches.",
+        "one of three words says too little"
+    );
+}
+
+#[test]
+fn recall_searches_for_what_is_no_regex_as_plain_text() {
+    assert_eq!(
+        found(&["(strange"]),
+        "\"(strange\" is not a valid regex, so it was searched for as plain text.\n\
+         #4 2026-12-01 a (strange) line\n1 match."
+    );
+}
+
+#[test]
+fn recall_keeps_the_newest_matches_that_fit() {
+    let texts: Vec<String> = (0..12).map(|i| format!("memory {i}")).collect();
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
     let knobs = Knobs {
         part_bytes: 75,
         ..Knobs::default()
     };
+    let expected = "#9 2026-12-01 memory 9\n#10 2026-12-01 memory 10\n#11 2026-12-01 memory 11\n\
+                    The newest 3 of 12 matches. Narrow it with another word: mnem recall <words>";
+    assert_eq!(recall(&texts, &["memory"], None, &knobs), expected);
     assert_eq!(
-        recall(&memory, "memory", &knobs),
-        "#9 2026-12-01 memory 9\n#10 2026-12-01 memory 10\n#11 2026-12-01 memory 11\n\
-         The newest 3 of 12 matches. Narrow the pattern: mnem recall \"<pattern>\""
+        recall(&texts, &["memory"], Some(3), &Knobs::default()),
+        expected
+    );
+    assert_eq!(
+        recall(&texts, &[], Some(3), &Knobs::default()),
+        expected,
+        "no words match everything"
     );
 }
 
 #[test]
-fn recall_rejects_a_pattern_that_is_not_a_regex() {
-    assert!("(unclosed".parse::<Pattern>().is_err());
+fn memories_read_under_whoever_wrote_them() {
+    let origin = |agent: &str, node: &str, project: &str| Origin {
+        node: node.to_owned(),
+        agent: agent.to_owned(),
+        project: project.to_owned(),
+        session: "s".to_owned(),
+    };
+    let source = memories(4, 0);
+    let memory = |id| source.memory(MemoryId(id)).unwrap();
+    let written = [
+        (origin("claude-code", "altar", "coeus"), memory(0)),
+        (origin("claude-code", "altar", "coeus"), memory(1)),
+        (origin("codex", "lab", ""), memory(2)),
+        (origin("", "phone", ""), memory(3)),
+    ];
+    let (text, shown) = attributed(&written, &Knobs::default());
+    assert_eq!(shown, 4);
+    assert_eq!(
+        text,
+        "claude-code on altar in coeus:\n#0 2026-12-01 memory 0\n#1 2026-12-01 memory 1\n\
+         codex on lab:\n#2 2026-12-01 memory 2\nphone:\n#3 2026-12-01 memory 3\n"
+    );
+    let knobs = Knobs {
+        part_lines: 1,
+        ..Knobs::default()
+    };
+    let (text, shown) = attributed(&written, &knobs);
+    assert_eq!(
+        (text.as_str(), shown),
+        ("phone:\n#3 2026-12-01 memory 3\n", 1)
+    );
 }
 
 #[test]
@@ -448,6 +622,8 @@ fn the_instructions_name_each_command_in_the_voice_they_are_read_in() {
     for command in [
         "mnem wake",
         "mnem note \"<one line>\"",
+        "mnem note - <<'EOF'",
+        "mnem news",
         "mnem recall",
         "mnem zoom 0-15",
     ] {
@@ -457,8 +633,9 @@ fn the_instructions_name_each_command_in_the_voice_they_are_read_in() {
     for call in [
         "wake()",
         "note(text=",
-        "recall(pattern=",
-        "zoom(block=\"0-15\")",
+        "news()",
+        "recall(query=",
+        "zoom(range=\"0-15\")",
     ] {
         assert!(mcp.contains(call), "{call} missing from:\n{mcp}");
     }

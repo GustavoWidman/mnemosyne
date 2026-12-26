@@ -19,6 +19,7 @@ impl Entry {
             return Err(EntryError::TooLong {
                 bytes: text.len(),
                 limit: max_bytes,
+                fits: tail(&text[..text.floor_char_boundary(max_bytes)]),
             });
         }
         Ok(Self(text.to_owned()))
@@ -61,11 +62,22 @@ fn lines(text: &str) -> usize {
     count
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The last few words of `text`, enough to find the place in it.
+fn tail(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().rev().take(5).collect();
+    words.into_iter().rev().collect::<Vec<_>>().join(" ")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EntryError {
     Empty,
     Lines(usize),
-    TooLong { bytes: usize, limit: usize },
+    TooLong {
+        bytes: usize,
+        limit: usize,
+        /// The last words that fit.
+        fits: String,
+    },
 }
 
 impl fmt::Display for EntryError {
@@ -76,10 +88,11 @@ impl fmt::Display for EntryError {
                 f,
                 "The text spans {n} lines. Join them into one line, or save each one apart."
             ),
-            Self::TooLong { bytes, limit } => write!(
+            Self::TooLong { bytes, limit, fits } => write!(
                 f,
-                "The text is {bytes} bytes, over the limit of {limit}. Shorten it; accented \
-                 letters and symbols take two or more bytes each."
+                "The text is {bytes} bytes, {} over the limit of {limit}. It fits up to \
+                 \"{fits}\". Accented letters and symbols take two or more bytes each.",
+                bytes - limit
             ),
         }
     }

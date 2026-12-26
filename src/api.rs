@@ -1,34 +1,37 @@
-//! The HTTP API between `mnem` and `mnemosyned`.
+//! The HTTP API between `mnemosyned` and its clients.
 //!
-//! Every route lives under `/v1/banks/{bank}`. A reply is plain text, written for the agent
-//! that runs the command: 2xx carries the reply, 4xx a refusal that says what to run instead,
-//! 5xx a failure of the store. Only export answers with JSON.
+//! Every route lives under `/v1/banks/{bank}`. Most replies are plain text, written for the
+//! agent that runs the command: 2xx carries the reply, 4xx a refusal that says what to run
+//! instead, 5xx a failure of the store. The routes marked JSON are for programs.
 //!
-//! | Method | Path                    | Body       | Reply                                 |
-//! |--------|-------------------------|------------|---------------------------------------|
-//! | PUT    | `/v1/banks/{bank}`      |            | 201 created, 200 already there        |
-//! | GET    | `…/wake?part=&mark=`    |            | a part of the wake document           |
-//! | GET    | `…/wake?all=true&mark=` |            | the whole wake document               |
-//! | POST   | `…/notes`               | [`Note`]   | the memory's id, maybe a compression  |
-//! | GET    | `…/nap`                 |            | the next compression, if one is free  |
-//! | POST   | `…/naps`                | [`Nap`]    | saved, and the next compression       |
-//! | GET    | `…/zoom?block=`         |            | the block's two halves                |
-//! | GET    | `…/recall?pattern=`     |            | the newest matching memories          |
-//! | POST   | `…/forget`              | [`Forget`] | how many summaries went               |
-//! | GET    | `…/config`              |            | the knobs                             |
-//! | POST   | `…/config`              | [`Config`] | the knobs after the settings          |
-//! | POST   | `…/import`              | [`Dump`]   | how much was imported                 |
-//! | GET    | `…/export`              |            | a [`Dump`] as JSON                    |
-//! | POST   | `/auth/login`           | [`Login`]  | a session cookie                      |
-//! | POST   | `/auth/logout`          |            | the session ended                     |
+//! | Method | Path                    | Body       | Reply                                      |
+//! |--------|-------------------------|------------|--------------------------------------------|
+//! | GET    | `/v1/banks`             |            | JSON: every bank, as [`BankRow`]s          |
+//! | PUT    | `/v1/banks/{bank}`      |            | 201 created, 200 already there             |
+//! | GET    | `…/wake`                |            | the wake document, see [`WakeQuery`]       |
+//! | POST   | `…/notes`               | [`Note`]   | the memories' ids, news, a compression     |
+//! | GET    | `…/news?since=`         |            | what others wrote                          |
+//! | GET    | `…/nap`                 |            | the next compression, if one is free       |
+//! | POST   | `…/naps`                | [`Nap`]    | saved, and the next compression            |
+//! | GET    | `…/zoom?range=`         |            | the range in at most 16 pieces             |
+//! | POST   | `…/recall`              | [`Search`] | the newest matching memories               |
+//! | POST   | `…/forget`              | [`Forget`] | how many summaries went                    |
+//! | GET    | `…/config`              |            | the knobs                                  |
+//! | POST   | `…/config`              | [`Config`] | the knobs after the settings               |
+//! | GET    | `…/status`              |            | the bank, who asks and who else is active  |
+//! | GET    | `…/rows?after=`         |            | JSON: [`Rows`] written after a mark        |
+//! | GET    | `…/live?after=`         |            | an event stream of [`Rows`] as they come   |
+//! | POST   | `…/import`              | [`Rows`]   | how much was imported                      |
+//! | POST   | `/auth/login`           | [`Login`]  | a session cookie                           |
+//! | POST   | `/auth/logout`          |            | the session ended                          |
 //!
-//! `GET /healthz` answers `ok`, `/mcp/{bank}` serves the same bank as MCP tools, through the
-//! same access gate (see [`crate::mcp`]), and `/dashboard` serves the dashboard's pages to a
-//! browser. Wake, zoom, recall and reading the config are reads; every other bank route is a
-//! write, nap and export included, and the server's access mode says who may do which. A
-//! caller proves who it is with `Authorization: Bearer <token>` or the session cookie
-//! `/auth/login` sets, and the server records who wrote what by that. The
-//! [`PROGRAM`] header says what the client was invoked as, so replies name commands that run.
+//! `GET /healthz` answers `ok`, and `/mcp/{bank}` serves the same bank as MCP tools, through the
+//! same access gate (see [`crate::mcp`]). Nap, note, forget, setting the config and import are
+//! writes, the rest are reads, and the server's access mode says who may do which. A caller
+//! proves who it is with `Authorization: Bearer <token>` or the session cookie `/auth/login`
+//! sets, and the server records who wrote what by that. What it says of itself in the
+//! [`AGENT`], [`PROJECT`] and [`SESSION`] headers is recorded beside it. The [`PROGRAM`] header
+//! says what the client was invoked as, so replies name commands that run.
 //!
 //! A wake that ends the document, a nap without arguments, a note and a saved summary may hand
 //! out a compression. Each block is handed to one caller at a time, for a while.
@@ -43,14 +46,22 @@ use crate::core::Knobs;
 
 /// What the client was invoked as. Replies start every command they name with it.
 pub const PROGRAM: &str = "mnemosyne-program";
+/// The agent program the client runs in.
+pub const AGENT: &str = "mnemosyne-agent";
+/// The repository the agent works in.
+pub const PROJECT: &str = "mnemosyne-project";
+/// The agent's conversation.
+pub const SESSION: &str = "mnemosyne-session";
 
-/// A new memory. A retry with the same `request` returns the first one's id and writes nothing.
+/// New memories, saved all or none. A retry with the same `request` returns the first ones' ids
+/// and writes nothing.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Note {
-    pub text: String,
-    /// The client's local date, `YYYY-MM-DD`.
-    pub date: String,
+    pub texts: Vec<String>,
     pub request: Uuid,
+    /// When it was written, in unix milliseconds, if the client had to keep it for a while.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
 }
 
 /// Signing in with the server's password.
@@ -76,44 +87,107 @@ pub struct Config {
     pub set: Vec<String>,
 }
 
+/// Which of the wake document to print: `part` of it, every part with `all`, or a coarser one
+/// that takes `fit` bytes. A `part` past the first is read at the `mark` the one before names.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct WakeQuery {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub part: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mark: Option<u64>,
-    /// Every part in one reply, with nothing between them. Takes no `part`.
     #[serde(default)]
     pub all: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fit: Option<usize>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ZoomQuery {
-    pub block: String,
+    pub range: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct RecallQuery {
-    pub pattern: String,
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct NewsQuery {
+    /// The first memory to read, instead of the first one this session has not seen.
+    pub since: Option<u64>,
 }
 
-/// A whole bank: memories in id order from 0, summaries by size then position.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct After {
+    /// The mark the caller has everything up to.
+    #[serde(default)]
+    pub after: u64,
+}
+
+/// A search over memories. Every term has to match, each a case-insensitive regex.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Search {
+    pub terms: Vec<String>,
+    /// The first and last memory or day to search, as an id or `YYYY-MM-DD`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    /// Part of the name of the node or agent that wrote it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// Part of the name of the project it was written in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// How many memories to answer with, at most.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+/// One bank in `GET /v1/banks`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Dump {
+pub struct BankRow {
+    pub name: String,
+    pub memories: u64,
+    pub summaries: u64,
+    /// Blocks with no summary yet.
+    pub waiting: u64,
+    /// When anything was last written, in unix milliseconds.
+    pub last: Option<i64>,
+}
+
+/// What a bank gained past a mark, or all of it: what a replica follows, `mnem export` writes
+/// and `mnem import` reads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rows {
+    pub bank: String,
+    /// When the bank was created, in unix milliseconds. A replica of another epoch is of another
+    /// bank that had the name, and starts over.
+    pub epoch: i64,
+    /// The mark these rows reach.
+    pub mark: u64,
     pub knobs: Knobs,
-    pub memories: Vec<DumpMemory>,
-    pub summaries: Vec<DumpSummary>,
+    /// Whoever wrote these rows.
+    pub origins: Vec<OriginRow>,
+    /// By id.
+    pub memories: Vec<MemoryRow>,
+    /// By size, then by position. One with no text was forgotten.
+    pub summaries: Vec<SummaryRow>,
 }
 
+/// `[id, node, agent, project, session]`
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DumpMemory {
-    pub date: String,
-    pub text: String,
-}
+pub struct OriginRow(pub i64, pub String, pub String, pub String, pub String);
 
+/// `[id, date, at, origin, text]`, with `at` in unix milliseconds where it is known.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DumpSummary {
-    pub block: String,
-    pub text: String,
-}
+pub struct MemoryRow(pub u64, pub String, pub Option<i64>, pub i64, pub String);
+
+/// `[first memory, size, at, origin, text]`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SummaryRow(
+    pub u64,
+    pub u64,
+    pub Option<i64>,
+    pub i64,
+    pub Option<String>,
+);
 
 /// The name of a bank: 1 to 64 ASCII letters, digits, `.`, `_` or `-`, so it sits in a URL
 /// path as written.

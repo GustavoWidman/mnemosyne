@@ -5,7 +5,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{AGENT, Server, ok};
+use common::{AGENT, Server, ok, writers};
 use mnemosyne::auth::Access;
 use mnemosyne::core::{Voice, instructions};
 use rmcp::model::{CallToolRequestParams, CallToolResult};
@@ -65,19 +65,8 @@ async fn refusal(client: &Client, tool: &'static str, arguments: Value) -> Strin
     text(&result)
 }
 
-fn sources(server: &Server) -> Vec<String> {
-    let db = rusqlite::Connection::open(&server.database).unwrap();
-    let mut rows = db
-        .prepare("SELECT source FROM memories ORDER BY id")
-        .unwrap();
-    rows.query_map([], |row| row.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect()
-}
-
 #[tokio::test]
-async fn initialize_hands_over_the_instructions_and_five_tools() {
+async fn initialize_hands_over_the_instructions_and_the_tools() {
     let server = Server::start(Duration::ZERO);
     let client = agent(&server, "bank").await;
 
@@ -108,10 +97,14 @@ async fn initialize_hands_over_the_instructions_and_five_tools() {
     tools.sort();
     let expected: Vec<(String, Vec<String>)> = [
         ("nap", &["block", "text"][..]),
+        ("news", &["since"]),
         ("note", &["text"]),
-        ("recall", &["pattern"]),
+        (
+            "recall",
+            &["by", "limit", "project", "query", "since", "until"],
+        ),
         ("wake", &["mark", "part"]),
-        ("zoom", &["block"]),
+        ("zoom", &["range"]),
     ]
     .into_iter()
     .map(|(name, args)| {
@@ -131,12 +124,17 @@ async fn a_note_then_a_wake_reads_the_memory_with_follow_ups_as_tool_calls() {
 
     let empty = answer(&client, "wake", json!({})).await;
     assert!(empty.ends_with("note(text=\"<one line>\")"), "{empty}");
-    for n in 0..5 {
+    for n in 0..3 {
         let saved = answer(&client, "note", json!({ "text": format!("memory {n}") })).await;
         assert!(saved.starts_with(&format!("Saved as #{n}.")), "{saved}");
     }
+    let two = answer(&client, "note", json!({ "text": "memory 3\n\nmemory 4\n" })).await;
+    assert!(
+        two.starts_with("Saved as #3 and #4."),
+        "a memory a line: {two}"
+    );
     assert_eq!(
-        sources(&server),
+        writers(&server.database),
         [AGENT; 5],
         "the token's name is the source"
     );
@@ -197,17 +195,17 @@ async fn zoom_and_recall_answer_and_a_refusal_is_a_tool_error() {
         answer(&client, "note", json!({ "text": text })).await;
     }
 
-    let zoom = answer(&client, "zoom", json!({ "block": "0-1" })).await;
+    let zoom = answer(&client, "zoom", json!({ "range": "0-1" })).await;
     assert_eq!(zoom.lines().count(), 2, "{zoom}");
     assert!(zoom.contains("the cache lives on coeus"), "{zoom}");
-    let recall = answer(&client, "recall", json!({ "pattern": "PHOEBE" })).await;
+    let recall = answer(&client, "recall", json!({ "query": "PHOEBE" })).await;
     assert!(recall.contains("#1 "), "{recall}");
     assert!(!recall.contains("#0 "), "{recall}");
 
-    let outside = refusal(&client, "zoom", json!({ "block": "8-15" })).await;
+    let outside = refusal(&client, "zoom", json!({ "range": "8-15" })).await;
     assert!(outside.ends_with("Read it: wake()"), "{outside}");
-    let pattern = refusal(&client, "recall", json!({ "pattern": "(" })).await;
-    assert!(!pattern.is_empty());
+    let news = answer(&client, "news", json!({ "since": 1 })).await;
+    assert!(news.contains("#1 ") && !news.contains("#0 "), "{news}");
 
     let typo = connect(&server, "typo", Some(&server.token)).await.unwrap();
     let missing = refusal(&typo, "wake", json!({})).await;
@@ -243,8 +241,8 @@ async fn a_public_server_lets_anyone_read_and_refuses_their_writes() {
         read.ends_with("End of memory."),
         "never handed a compression: {read}"
     );
-    answer(&anyone, "zoom", json!({ "block": "0-1" })).await;
-    answer(&anyone, "recall", json!({ "pattern": "memory" })).await;
+    answer(&anyone, "zoom", json!({ "range": "0-1" })).await;
+    answer(&anyone, "recall", json!({ "query": "memory" })).await;
 
     let note = refusal(&anyone, "note", json!({ "text": "anonymous" })).await;
     assert!(
@@ -255,7 +253,7 @@ async fn a_public_server_lets_anyone_read_and_refuses_their_writes() {
     let summary = json!({ "block": "0-1", "text": "anonymous summary" });
     refusal(&anyone, "nap", summary).await;
     assert_eq!(
-        sources(&server),
+        writers(&server.database),
         [AGENT; 2],
         "nothing anonymous was written"
     );

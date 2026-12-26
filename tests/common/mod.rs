@@ -4,12 +4,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mnemosyne::auth::{self, Access, Gate, Password, Tokens, Whois};
+use mnemosyne::api::{Note, WakeQuery};
+use mnemosyne::auth::{self, Access, Gate, Names, Password, Tokens, Whois};
 use mnemosyne::client::{Answer, Client};
-use mnemosyne::server;
+use mnemosyne::identity::Identity;
+use mnemosyne::server::{self, Certificate};
 use mnemosyne::service::Service;
 use tempfile::TempDir;
 use tokio::sync::oneshot;
+use uuid::Uuid;
 
 /// The name the server records for what [`Server::client`] writes.
 pub const AGENT: &str = "tester";
@@ -31,6 +34,19 @@ impl Server {
     }
 
     pub fn with(lease: Duration, access: Access, password: Option<Password>) -> Self {
+        Self::build(lease, access, password, None)
+    }
+
+    pub fn with_tls(certificate: Certificate) -> Self {
+        Self::build(Duration::ZERO, Access::Password, None, Some(certificate))
+    }
+
+    fn build(
+        lease: Duration,
+        access: Access,
+        password: Option<Password>,
+        certificate: Option<Certificate>,
+    ) -> Self {
         let (token, line) = auth::mint(AGENT).unwrap();
         let whois = Whois {
             socket: "/nonexistent/tailscaled.sock".into(),
@@ -41,6 +57,7 @@ impl Server {
             Tokens::parse(&line).unwrap(),
             password,
             whois,
+            Names::default(),
         ));
         let dir = tempfile::tempdir().unwrap();
         let database = dir.path().join("memory.sqlite");
@@ -56,7 +73,7 @@ impl Server {
                 let shutdown = async {
                     let _ = stopped.await;
                 };
-                server::serve(vec![listener], service, gate, shutdown)
+                server::serve(vec![listener], certificate, service, gate, shutdown)
                     .await
                     .unwrap();
             });
@@ -73,12 +90,26 @@ impl Server {
 
     /// A client that sends [`Server::token`].
     pub fn client(&self, bank: &str) -> Client {
-        Client::new(&self.url, &bank.parse().unwrap(), "mnem", Some(&self.token))
+        self.connect(bank, Some(&self.token), &Identity::default())
     }
 
     /// A client that sends no token.
     pub fn anonymous(&self, bank: &str) -> Client {
-        Client::new(&self.url, &bank.parse().unwrap(), "mnem", None)
+        self.connect(bank, None, &Identity::default())
+    }
+
+    /// A client that is an agent in `project`, in the conversation `session`.
+    pub fn agent(&self, bank: &str, project: &str, session: &str) -> Client {
+        let identity = Identity {
+            agent: "claude-code".to_owned(),
+            project: project.to_owned(),
+            session: session.to_owned(),
+        };
+        self.connect(bank, Some(&self.token), &identity)
+    }
+
+    pub fn connect(&self, bank: &str, token: Option<&str>, identity: &Identity) -> Client {
+        Client::new(&self.url, &bank.parse().unwrap(), "mnem", token, identity)
     }
 }
 
@@ -99,4 +130,41 @@ pub fn prompted(reply: &str) -> Option<String> {
         .lines()
         .find(|line| line.starts_with("Save it: mnem nap "))?;
     Some(line.split(' ').nth(4).unwrap().to_owned())
+}
+
+pub fn new_note(text: &str) -> Note {
+    Note {
+        texts: vec![text.to_owned()],
+        request: Uuid::now_v7(),
+        at: None,
+    }
+}
+
+/// Saves `text` and returns the reply.
+pub fn note(client: &Client, text: &str) -> String {
+    ok(client.note(&new_note(text)).unwrap())
+}
+
+pub fn wake(client: &Client) -> String {
+    ok(client.wake(&WakeQuery::default()).unwrap())
+}
+
+/// The day a memory saved now is dated.
+pub fn today() -> String {
+    jiff::Zoned::now().date().to_string()
+}
+
+/// Who wrote each memory of every bank, in order.
+pub fn writers(database: &std::path::Path) -> Vec<String> {
+    let db = rusqlite::Connection::open(database).unwrap();
+    let mut rows = db
+        .prepare(
+            "SELECT node FROM memories JOIN origins ON origins.id = memories.origin
+             ORDER BY memories.bank, memories.id",
+        )
+        .unwrap();
+    rows.query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
 }

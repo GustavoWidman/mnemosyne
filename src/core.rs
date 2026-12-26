@@ -7,9 +7,12 @@
 
 mod block;
 mod entry;
+mod gaps;
 mod instructions;
 mod knobs;
 mod memory;
+mod newest;
+mod origin;
 mod page;
 mod recall;
 mod refusal;
@@ -18,15 +21,18 @@ mod snapshot;
 mod tree;
 mod voice;
 
-pub use block::{Block, BlockError, Span};
+pub use block::{Block, BlockError, Range, RangeError, Span};
 pub use entry::{Entry, EntryError};
+pub use gaps::{Gaps, Level};
 pub use instructions::instructions;
 pub use knobs::{Knob, KnobError, Knobs, MAX_ENTRY_BYTES};
 pub use memory::{Date, DateError, Memory, MemoryId};
+pub use newest::Newest;
+pub use origin::Origin;
 pub use page::paginate;
-pub use recall::{Pattern, PatternError, Recall};
+pub use recall::{Query, Recall};
 pub use refusal::{Error, Refusal, plural};
-pub use render::{Line, Part, View};
-pub use snapshot::{InMemory, Snapshot, admit, next_nap, ready, waiting};
-pub use tree::{cover, pending, pending_count, sizes};
+pub use render::{Ending, Line, Part, View, attributed};
+pub use snapshot::{InMemory, Snapshot, admit};
+pub use tree::{cover, sizes, split};
 pub use voice::{Command, Voice};

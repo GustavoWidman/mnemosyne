@@ -23,25 +23,17 @@ impl Leases {
     }
 
     /// Leases the first of `ready` that holds no live lease, if any.
-    pub fn take(&mut self, bank: &str, ready: &[Block], now: Instant) -> Option<Block> {
+    pub fn take(
+        &mut self,
+        bank: &str,
+        mut ready: impl Iterator<Item = Block>,
+        now: Instant,
+    ) -> Option<Block> {
         self.until.retain(|_, until| *until > now);
-        let block = *ready
-            .iter()
-            .find(|block| !self.until.contains_key(&(bank.to_owned(), **block)))?;
+        let free = |block: &Block| !self.until.contains_key(&(bank.to_owned(), *block));
+        let block = ready.find(free)?;
         self.until.insert((bank.to_owned(), block), now + self.ttl);
         Some(block)
-    }
-
-    /// Every block of `bank` out on a lease at `now`, oldest first, with when its lease ends.
-    pub fn live(&self, bank: &str, now: Instant) -> Vec<(Block, Instant)> {
-        let mut live: Vec<_> = self
-            .until
-            .iter()
-            .filter(|((of, _), until)| of == bank && **until > now)
-            .map(|((_, block), until)| (*block, *until))
-            .collect();
-        live.sort_by_key(|(block, _)| (block.size(), block.lo()));
-        live
     }
 
     pub fn release(&mut self, bank: &str, block: Block) {

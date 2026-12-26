@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use mnemosyne::auth::{self, Access, Gate, Password, Tokens, Whois};
-use mnemosyne::server;
+use mnemosyne::auth::{self, Access, Gate, Names, Password, Tokens, Whois};
+use mnemosyne::server::{self, Certificate};
 use mnemosyne::service::Service;
 
 /// Serve one memory to every agent on every machine.
@@ -22,8 +22,8 @@ struct Args {
     command: Option<Command>,
 
     /// Address and port to listen on; repeat it, or separate addresses with commas in the
-    /// variable, to listen on several. Plain HTTP; put a proxy that terminates TLS in front of
-    /// it to reach it beyond a trusted network.
+    /// variable, to listen on several. Each speaks plain HTTP, and with --certificate TLS on
+    /// the same port.
     #[arg(
         long,
         env = "MNEMOSYNE_LISTEN",
@@ -53,6 +53,19 @@ struct Args {
     /// `mnemosyned password-hash` writes.
     #[arg(long, env = "MNEMOSYNE_PASSWORD_HASH_FILE")]
     password_hash_file: Option<PathBuf>,
+
+    /// The TLS certificate and its chain, as a PEM file. It is read again when it changes.
+    #[arg(long, env = "MNEMOSYNE_CERTIFICATE", requires = "certificate_key")]
+    certificate: Option<PathBuf>,
+
+    /// The certificate's private key, as a PEM file.
+    #[arg(long, env = "MNEMOSYNE_CERTIFICATE_KEY", requires = "certificate")]
+    certificate_key: Option<PathBuf>,
+
+    /// A public name tailnet nodes may reach the server by, such as memory.example.com. Its
+    /// addresses, names with no dot and names under ts.net need no mention.
+    #[arg(long = "name", env = "MNEMOSYNE_NAMES", value_delimiter = ',')]
+    names: Vec<String>,
 
     /// The app capability the tailnet policy must grant a node toward this one, such as
     /// example.com/cap/mnemosyne. Without it, every tailnet node is let in.
@@ -140,12 +153,17 @@ fn gate(args: &Args) -> Result<Gate, String> {
         socket: args.tailscale_socket.clone(),
         capability: args.tailnet_capability.clone(),
     };
-    Ok(Gate::new(args.access, tokens, password, whois))
+    let names = Names::new(args.names.clone());
+    Ok(Gate::new(args.access, tokens, password, whois, names))
 }
 
 #[tokio::main]
 async fn serve(args: Args) -> Result<(), String> {
     let gate = Arc::new(gate(&args)?);
+    let certificate = match (&args.certificate, &args.certificate_key) {
+        (Some(cert), Some(key)) => Some(Certificate::load(cert, key)?),
+        _ => None,
+    };
     let database = args.database.expect("clap requires --database to serve");
     let lease = Duration::from_secs(args.lease_seconds);
     let service = Service::open(&database, lease)
@@ -157,17 +175,18 @@ async fn serve(args: Args) -> Result<(), String> {
             .map_err(|error| format!("cannot listen on {address}: {error}"))?;
         listeners.push(listener);
     }
-    let on: Vec<String> = args.listen.iter().map(|a| format!("http://{a}")).collect();
+    let on: Vec<String> = args.listen.iter().map(SocketAddr::to_string).collect();
     eprintln!(
-        "mnemosyned: serving {} on {}, access {}",
+        "mnemosyned: serving {} on {}{}, access {}",
         database.display(),
         on.join(" and "),
+        certificate.as_ref().map_or("", |_| " with tls"),
         args.access
             .to_possible_value()
             .expect("every mode has a name")
             .get_name()
     );
-    server::serve(listeners, Arc::new(service), gate, stopped())
+    server::serve(listeners, certificate, Arc::new(service), gate, stopped())
         .await
         .map_err(|error| error.to_string())
 }

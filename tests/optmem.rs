@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use common::Server;
+use common::{AGENT, Server, new_note, ok};
 
 struct Mnem<'a> {
     server: &'a Server,
@@ -25,6 +25,7 @@ impl Mnem<'_> {
             .env_remove("MNEMOSYNE_TOKEN_FILE")
             .env("HOME", &self.home)
             .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_STATE_HOME")
             .output()
             .unwrap();
         let text = if out.status.success() {
@@ -104,7 +105,7 @@ fn an_optmem_memory_imports_wakes_as_optmem_wakes_and_exports_byte_for_byte() {
     assert_eq!(parts, expected);
 
     let out = home.path().join("export");
-    mnem.ok(&["export", out.to_str().unwrap()]);
+    mnem.ok(&["export", "--optmem", out.to_str().unwrap()]);
     let (exported, original) = (files(&out), files(&store));
     assert_eq!(
         exported.keys().collect::<Vec<_>>(),
@@ -113,6 +114,53 @@ fn an_optmem_memory_imports_wakes_as_optmem_wakes_and_exports_byte_for_byte() {
     for (path, bytes) in &original {
         assert!(exported[path] == *bytes, "{} differs", path.display());
     }
+}
+
+#[test]
+fn an_export_imports_whole_with_who_wrote_what() {
+    let server = Server::start(Duration::from_secs(120));
+    let home = tempfile::tempdir().unwrap();
+    let mnem = Mnem {
+        server: &server,
+        home: home.path().to_path_buf(),
+    };
+    mnem.ok(&["init"]);
+    mnem.ok(&["import", fixture().join("store").to_str().unwrap()]);
+    let writer = server.agent("imported", "coeus", "session-1");
+    ok(writer.note(&new_note("written by an agent")).unwrap());
+    let file = home.path().join("bank.json");
+    mnem.ok(&["export", file.to_str().unwrap()]);
+
+    let copy = server.client("copy");
+    ok(copy.init().unwrap());
+    let rows = mnemosyne::optmem::load(&file).unwrap();
+    ok(copy.import(&rows).unwrap());
+    let again = copy.export().unwrap().unwrap();
+    assert_eq!(again.memories, rows.memories);
+    assert_eq!(again.summaries, rows.summaries);
+    assert_eq!(again.origins, rows.origins);
+    let last = again.origins.last().unwrap();
+    assert_eq!(
+        (last.1.as_str(), last.3.as_str(), last.4.as_str()),
+        (AGENT, "coeus", "session-1")
+    );
+    assert!(again.memories.last().unwrap().2.is_some(), "and when");
+}
+
+#[test]
+fn an_optmem_export_wants_every_summary_before_the_last() {
+    let server = Server::start(Duration::from_secs(120));
+    let home = tempfile::tempdir().unwrap();
+    let mnem = Mnem {
+        server: &server,
+        home: home.path().to_path_buf(),
+    };
+    mnem.ok(&["init"]);
+    mnem.ok(&["import", fixture().join("store").to_str().unwrap()]);
+    mnem.ok(&["forget", "2-3"]);
+    let out = home.path().join("export");
+    let (ok, text) = mnem.run(&["export", "--optmem", out.to_str().unwrap()]);
+    assert!(!ok && text.contains("#2-3 has no summary"), "{text}");
 }
 
 #[test]

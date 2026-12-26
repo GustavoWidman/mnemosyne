@@ -16,8 +16,7 @@ use rmcp::{ErrorData, ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::api::{self, BankName};
-use crate::auth::Principal;
+use crate::api::{self, BankName, Search};
 use crate::core::{self, Command, Part, Voice};
 use crate::service::{Caller, Failure, Reply, Service};
 
@@ -26,7 +25,7 @@ use crate::service::{Caller, Failure, Reply, Service};
 #[derive(Clone, Debug)]
 pub struct Visit {
     pub bank: BankName,
-    pub principal: Principal,
+    pub caller: Caller,
     pub write: Result<(), String>,
 }
 
@@ -72,8 +71,14 @@ struct WakeArgs {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct NoteArgs {
-    /// One line.
+    /// One line, or several to save each as a memory of its own.
     text: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct NewsArgs {
+    /// The first memory to read, by its id. Leave it out to go on from your last wake.
+    since: Option<u64>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -86,14 +91,25 @@ struct NapArgs {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct RecallArgs {
-    /// A case-insensitive regex, matched against each whole memory line.
-    pattern: String,
+    /// Words that all appear in the memory, in any order, or a case-insensitive regex.
+    query: String,
+    /// The first memory or day to search, such as 2341 or 2026-12-01.
+    since: Option<String>,
+    /// The last memory or day to search.
+    until: Option<String>,
+    /// Part of the name of the machine or agent that wrote it.
+    by: Option<String>,
+    /// Part of the name of the project it was written in.
+    project: Option<String>,
+    /// How many memories to answer with, at most.
+    limit: Option<usize>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct ZoomArgs {
-    /// A block the memory names, such as 0-15.
-    block: String,
+    /// A block the memory names, such as 0-15, any run of memories, such as 2330-2341, or one
+    /// memory, such as 2341.
+    range: String,
 }
 
 #[tool_router]
@@ -105,22 +121,29 @@ impl Memory {
     async fn wake(&self, visit: Visit, Parameters(args): Parameters<WakeArgs>) -> CallToolResult {
         let part = Part::Number(args.part.unwrap_or(1));
         let compress = visit.write.is_ok();
-        self.run(move |s| s.wake(&visit.bank, part, args.mark, &Voice::Mcp, compress))
+        self.run(move |s| s.wake(&visit.bank, part, args.mark, &visit.caller, compress))
             .await
     }
 
     #[tool(description = "Save one memory: a durable fact, decision or lesson, as one line.")]
     async fn note(&self, visit: Visit, Parameters(args): Parameters<NoteArgs>) -> CallToolResult {
-        let caller = match writer(&visit) {
-            Ok(caller) => caller,
-            Err(refusal) => return refusal,
-        };
+        if let Err(refusal) = visit.write {
+            return refused(refusal);
+        }
+        let lines = args.text.lines().filter(|line| !line.trim().is_empty());
         let note = api::Note {
-            text: args.text,
-            date: chrono::Local::now().date_naive().to_string(),
+            texts: lines.map(str::to_owned).collect(),
             request: Uuid::now_v7(),
+            at: None,
         };
-        self.run(move |s| s.note(&visit.bank, &note, &caller)).await
+        self.run(move |s| s.note(&visit.bank, &note, &visit.caller))
+            .await
+    }
+
+    #[tool(description = "Read what other agents saved since you last read the memory.")]
+    async fn news(&self, visit: Visit, Parameters(args): Parameters<NewsArgs>) -> CallToolResult {
+        self.run(move |s| s.news(&visit.bank, args.since, &visit.caller))
+            .await
     }
 
     #[tool(
@@ -128,18 +151,18 @@ impl Memory {
                        the summary of that block."
     )]
     async fn nap(&self, visit: Visit, Parameters(args): Parameters<NapArgs>) -> CallToolResult {
-        let caller = match writer(&visit) {
-            Ok(caller) => caller,
-            Err(refusal) => return refusal,
-        };
+        if let Err(refusal) = visit.write {
+            return refused(refusal);
+        }
         match (args.block, args.text) {
             (None, None) => {
-                self.run(move |s| s.next_nap(&visit.bank, &Voice::Mcp))
+                self.run(move |s| s.next_nap(&visit.bank, &visit.caller))
                     .await
             }
             (Some(block), Some(text)) => {
                 let nap = api::Nap { block, text };
-                self.run(move |s| s.nap(&visit.bank, &nap, &caller)).await
+                self.run(move |s| s.nap(&visit.bank, &nap, &visit.caller))
+                    .await
             }
             _ => refused(format!(
                 "Give both block and text to save a summary, or neither to get the next \
@@ -149,19 +172,30 @@ impl Memory {
         }
     }
 
-    #[tool(description = "Search every memory with a case-insensitive regex.")]
+    #[tool(description = "Search every memory.")]
     async fn recall(
         &self,
         visit: Visit,
         Parameters(args): Parameters<RecallArgs>,
     ) -> CallToolResult {
-        self.run(move |s| s.recall(&visit.bank, &args.pattern, &Voice::Mcp))
+        let search = Search {
+            terms: vec![args.query],
+            since: args.since,
+            until: args.until,
+            by: args.by,
+            project: args.project,
+            limit: args.limit,
+        };
+        self.run(move |s| s.recall(&visit.bank, &search, &visit.caller))
             .await
     }
 
-    #[tool(description = "Open a block of the memory's tree into its two halves.")]
+    #[tool(
+        description = "Open a block of the memory's tree, or any run of memories, into at most \
+                       16 pieces. One memory opens as the memories around it."
+    )]
     async fn zoom(&self, visit: Visit, Parameters(args): Parameters<ZoomArgs>) -> CallToolResult {
-        self.run(move |s| s.zoom(&visit.bank, &args.block, &Voice::Mcp))
+        self.run(move |s| s.zoom(&visit.bank, &args.range, &visit.caller))
             .await
     }
 }
@@ -191,17 +225,6 @@ impl Memory {
             }
             Err(_) => refused("The memory server failed while answering. Its log says why."),
         }
-    }
-}
-
-/// The caller a write records as its source, or the gate's refusal.
-fn writer(visit: &Visit) -> Result<Caller, CallToolResult> {
-    match &visit.write {
-        Ok(()) => Ok(Caller {
-            voice: Voice::Mcp,
-            source: visit.principal.to_string(),
-        }),
-        Err(refusal) => Err(refused(refusal.clone())),
     }
 }
 

@@ -6,7 +6,8 @@ use super::MemoryId;
 /// An aligned power-of-two run of memories, at least two long: the unit one summary compresses.
 ///
 /// Blocks form a binary tree over the log. Block `[lo, lo + size)` compresses its two halves,
-/// and a half of size 1 is a single memory. Written as the inclusive range `lo-hi`.
+/// and a half of size 1 is a single memory. Written as the inclusive range `lo-hi`, and read
+/// with or without the `#` replies put before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Block {
     lo: u64,
@@ -59,11 +60,9 @@ impl FromStr for Block {
     type Err = BlockError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let number = |part: &str| {
-            let digits = !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-            digits.then(|| part.parse::<u64>().ok()).flatten()
-        };
         let (lo, hi) = s
+            .strip_prefix('#')
+            .unwrap_or(s)
             .split_once('-')
             .and_then(|(lo, hi)| Some((number(lo)?, number(hi)?)))
             .ok_or(BlockError::Malformed)?;
@@ -73,6 +72,11 @@ impl FromStr for Block {
             .ok_or(BlockError::NotABlock)?;
         Self::new(lo, size)
     }
+}
+
+fn number(digits: &str) -> Option<u64> {
+    let plain = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    plain.then(|| digits.parse().ok()).flatten()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,3 +130,74 @@ impl Span {
         }
     }
 }
+
+/// Any run of memories to look at, aligned or not: `16-31`, `2330-2341`, or one memory, `2341`.
+/// It reads with or without a `#` before each number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Range {
+    lo: u64,
+    hi: u64,
+}
+
+impl Range {
+    pub fn lo(self) -> u64 {
+        self.lo
+    }
+
+    /// The memory after the last one.
+    pub fn end(self) -> u64 {
+        self.hi + 1
+    }
+
+    /// The memory this names, if it names one.
+    pub fn single(self) -> Option<MemoryId> {
+        (self.lo == self.hi).then_some(MemoryId(self.lo))
+    }
+}
+
+impl From<Block> for Range {
+    fn from(block: Block) -> Self {
+        Self {
+            lo: block.lo,
+            hi: block.end() - 1,
+        }
+    }
+}
+
+impl fmt::Display for Range {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.single() {
+            Some(id) => id.fmt(f),
+            None => write!(f, "{}-{}", self.lo, self.hi),
+        }
+    }
+}
+
+impl FromStr for Range {
+    type Err = RangeError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let id = |s: &str| number(s.strip_prefix('#').unwrap_or(s));
+        let ends = match s.split_once("..").or_else(|| s.split_once('-')) {
+            Some((lo, hi)) => id(lo).zip(id(hi)),
+            None => id(s).map(|id| (id, id)),
+        };
+        ends.filter(|&(lo, hi)| lo <= hi && hi < u64::MAX)
+            .map(|(lo, hi)| Self { lo, hi })
+            .ok_or(RangeError)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RangeError;
+
+impl fmt::Display for RangeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "Name a block the memory prints, like 16-31, a run of memories, like 2330-2341, or \
+             one memory, like 2341.",
+        )
+    }
+}
+
+impl std::error::Error for RangeError {}
