@@ -101,7 +101,7 @@ pub async fn serve(
     web: Option<&std::path::Path>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    let app = router(service, gate, web).into_make_service_with_connect_info::<Peer>();
+    let app = router(Arc::clone(&service), gate, web).into_make_service_with_connect_info::<Peer>();
     let tls = certificate.map(Certificate::acceptor);
     let (stop, stopped) = tokio::sync::watch::channel(());
     let mut servers = JoinSet::new();
@@ -119,6 +119,7 @@ pub async fn serve(
     }
     tokio::spawn(async move {
         shutdown.await;
+        service.close();
         let _ = stop.send(());
     });
     while let Some(served) = servers.join_next().await {
