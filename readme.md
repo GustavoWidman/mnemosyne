@@ -486,7 +486,7 @@ a few things mnemosyne leaves to you:
 ```text
 .
 ├── .github/              # checks for every pull request, releases to the cache
-├── docs/                 # the pictures above
+├── docs/                 # the pictures above, and the card links here show
 ├── flake.nix             # the packages, the module, the checks and a dev shell
 ├── nix/
 │   ├── package.nix       # both binaries, with the tests and clippy as checks

@@ -1,14 +1,16 @@
 /**
  * Takes the readme's pictures: a search on a desktop, and three screens of a phone, in light
- * and in dark. They show the made-up memory `demo` serves, and never a real one.
+ * and in dark, and the card a link to the repository unfolds to. They show the made-up memory
+ * `demo` serves, and never a real one.
  *
  *   bun scripts/pictures.ts [url]           (writes ../docs)
  */
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { chromium, type Page } from '@playwright/test';
 
 const url = process.argv[2] ?? 'http://127.0.0.1:45732/';
 const docs = new URL('../../docs/', import.meta.url).pathname;
+const web = new URL('../', import.meta.url).pathname;
 const place = { timezoneId: 'America/Sao_Paulo', locale: 'en-US' };
 
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined });
@@ -53,6 +55,49 @@ async function save(name: string, screens: Buffer[], width: number, radius: numb
 	await page.close();
 }
 
+/** The mark, the name and what it is, over the dashboard, as the png GitHub takes. */
+async function card() {
+	const wide = await browser.newPage({
+		...place,
+		colorScheme: 'dark',
+		viewport: { width: 1704, height: 900 },
+		deviceScaleFactor: 2
+	});
+	await wide.goto(url);
+	await settled(wide);
+	// the list of what agents read now would take a third of the picture
+	await wide.getByRole('button', { name: 'now', exact: true }).click();
+	await settled(wide);
+	const shot = (await wide.screenshot()).toString('base64');
+	await wide.close();
+
+	const files = `${web}node_modules/@fontsource-variable/instrument-sans/files/`;
+	const font = await readFile(`${files}instrument-sans-latin-wght-normal.woff2`, 'base64');
+	const icon = await readFile(`${web}static/favicon.svg`, 'utf8');
+	const mark = icon
+		.replace('viewBox="0 0 512 512"', 'viewBox="87 87 338 338"')
+		.replace(/<rect width="512"[^>]*>/, '');
+	const page = await browser.newPage({ viewport: { width: 1280, height: 640 } });
+	await page.setContent(`<style>
+		@font-face { font-family: sans; font-weight: 400 700; src: url(data:font/woff2;base64,${font}) }
+		body { margin: 0; height: 640px; overflow: hidden; background: #0e0f0c; color: #f0f1ea; font: 34px sans }
+		header { display: flex; align-items: center; gap: 28px; padding: 64px 72px 0 }
+		svg { width: 80px } b { font-size: 76px; line-height: 84px; letter-spacing: -.03em }
+		p { margin: 28px 72px 34px; line-height: 44px; color: #a3a499 }
+		img { margin-left: 72px; width: 1136px; box-sizing: border-box; border: 1px solid #fff3; border-radius: 14px }
+		</style>
+		<header>${mark}<b>mnemosyne</b></header>
+		<p>one memory for every agent on every machine.</p>
+		<img src="data:image/png;base64,${shot}">`);
+	await page.evaluate(async () => {
+		await Promise.all([...document.images].map((image) => image.decode()));
+		await document.fonts.ready;
+	});
+	await page.screenshot({ path: `${docs}social.png` });
+	await page.close();
+}
+
+await card();
 for (const colorScheme of ['light', 'dark'] as const) {
 	const line = colorScheme === 'light' ? '#0002' : '#fff3';
 
