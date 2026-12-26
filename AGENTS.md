@@ -16,7 +16,7 @@ every pull request raises the version in `Cargo.toml` and `Cargo.lock`, or carri
 
 - `web/.bun.nix` comes from `web/bun.lock`: `nix develop -c lock-web`.
 - `tests/golden/*.txt` come from OptMem's own functions: `python3 tests/golden/generate.py <path to memo>`. they are what makes a memory wake the same here as there, so a change that needs new ones is a change of format.
-- `docs/*.webp` are the readme's pictures: `nix develop -c demo` in one terminal, `bun scripts/pictures.ts` in `web/` in another. retake them when the page looks different. the script gives the same bytes for the same page.
+- `docs/*.webp` are the readme's pictures and `docs/social.png` the card links to the repository show, which github only takes by hand in its settings: `nix develop -c demo` in one terminal, `bun scripts/pictures.ts` in `web/` in another. retake them when the page looks different. the script gives the same bytes for the same page.
 
 pictures, fixtures and tests show the made-up memory of `web/scripts/demo.ts`. a real one says too much about its owner to be in a public repository.
 
