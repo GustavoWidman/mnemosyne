@@ -1,11 +1,13 @@
 use std::io::Read;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use mnemosyne::auth::doors::{Addresses, Doors};
+use mnemosyne::auth::passes::Passes;
 use mnemosyne::auth::{self, Access, Gate, Names, Password, Tokens, Whois};
 use mnemosyne::clock;
 use mnemosyne::server::{self, Certificate};
@@ -67,6 +69,29 @@ struct Args {
     /// addresses, names with no dot and names under ts.net need no mention.
     #[arg(long = "name", env = "MNEMOSYNE_NAMES", value_delimiter = ',')]
     names: Vec<String>,
+
+    /// A reverse proxy to believe about who calls, by its address, such as 127.0.0.1. Whoever it
+    /// puts last in X-Forwarded-For is the caller, and is on the tailnet if that address is.
+    #[arg(long = "proxy", env = "MNEMOSYNE_PROXIES", value_delimiter = ',')]
+    proxies: Vec<IpAddr>,
+
+    /// The dashboard's public address, such as https://memory.example.com. Browsers and apps can
+    /// then get in from off the tailnet, each once a tailnet node lets it.
+    #[arg(long, env = "MNEMOSYNE_PUBLIC_URL", requires = "tailnet_url")]
+    public_url: Option<String>,
+
+    /// The public address apps use for MCP, if it is not --public-url.
+    #[arg(long, env = "MNEMOSYNE_MCP_URL", requires = "public_url")]
+    mcp_url: Option<String>,
+
+    /// The address tailnet nodes let others in at, such as https://oracle.tail1234.ts.net:45732.
+    #[arg(long, env = "MNEMOSYNE_TAILNET_URL", requires = "public_url")]
+    tailnet_url: Option<String>,
+
+    /// The SQLite database of who was let in, created when missing. Without it, that is the
+    /// memory's own path with .passes added.
+    #[arg(long, env = "MNEMOSYNE_PASSES", requires = "public_url")]
+    passes: Option<PathBuf>,
 
     /// The built dashboard to serve at /. Without it, the server has none.
     #[arg(long, env = "MNEMOSYNE_WEB")]
@@ -158,8 +183,36 @@ fn gate(args: &Args) -> Result<Gate, String> {
         socket: args.tailscale_socket.clone(),
         capability: args.tailnet_capability.clone(),
     };
-    let names = Names::new(args.names.clone());
-    Ok(Gate::new(args.access, tokens, password, whois, names))
+    let doors = doors(args)?;
+    let mut names = args.names.clone();
+    names.extend(doors.iter().flat_map(|doors| doors.addresses.names()));
+    let gate = Gate::new(args.access, tokens, password, whois, Names::new(names))
+        .behind(args.proxies.clone());
+    Ok(match doors {
+        Some(doors) => gate.with_doors(doors),
+        None => gate,
+    })
+}
+
+fn doors(args: &Args) -> Result<Option<Doors>, String> {
+    let (Some(site), Some(tailnet)) = (&args.public_url, &args.tailnet_url) else {
+        return Ok(None);
+    };
+    if !args.access.rule().tailnet {
+        return Err(
+            "--public-url lets others in by the word of a tailnet node, and this access mode \
+             knows none: use --access tailnet or tailnet-or-password"
+                .to_owned(),
+        );
+    }
+    let addresses = Addresses::new(site, args.mcp_url.as_deref(), tailnet)?;
+    let path = args.passes.clone().unwrap_or_else(|| {
+        let mut path = args.database.clone().unwrap_or_default().into_os_string();
+        path.push(".passes");
+        path.into()
+    });
+    let passes = Passes::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(Some(Doors::new(addresses, passes)))
 }
 
 #[tokio::main]

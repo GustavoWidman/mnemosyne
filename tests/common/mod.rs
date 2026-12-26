@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod tailscaled;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -59,13 +61,20 @@ impl Server {
             socket: "/nonexistent/tailscaled.sock".into(),
             capability: None,
         };
-        let gate = Arc::new(Gate::new(
-            access,
-            Tokens::parse(&line).unwrap(),
-            password,
-            whois,
-            Names::default(),
-        ));
+        let tokens = Tokens::parse(&line).unwrap();
+        let gate = Gate::new(access, tokens, password, whois, Names::default());
+        Self::behind(gate, token, lease, certificate, web)
+    }
+
+    /// A server behind `gate`, which lets `token` in as [`AGENT`].
+    pub fn behind(
+        gate: Gate,
+        token: String,
+        lease: Duration,
+        certificate: Option<Certificate>,
+        web: Option<PathBuf>,
+    ) -> Self {
+        let gate = Arc::new(gate);
         let dir = tempfile::tempdir().unwrap();
         let database = dir.path().join("memory.sqlite");
         let service = Arc::new(Service::open(&database, lease).unwrap());

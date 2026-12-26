@@ -197,8 +197,13 @@ fn wrong_passwords_run_out_and_then_even_the_right_one_waits() {
 #[test]
 fn a_tailnet_server_refuses_loopback_and_takes_no_password() {
     let server = Server::with(Duration::ZERO, Access::Tailnet, Some(password()));
-    let text = refused(server.client("bank").init().unwrap(), 403);
-    assert!(text.contains("only its tailnet"), "{text}");
+    let refused = agent()
+        .get(format!("{}/v1/banks/bank/wake", server.url))
+        .call()
+        .unwrap();
+    assert_eq!(refused.status(), 403);
+    let away = server.client("bank").init().unwrap_err();
+    assert!(away.0.contains("off its tailnet"), "{away:?}");
     assert_eq!(login(&server, PASSWORD, false).status(), 403);
 }
 

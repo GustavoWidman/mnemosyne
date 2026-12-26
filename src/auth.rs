@@ -1,15 +1,17 @@
 //! Who may use the server. [`Gate::admit`] does the IO a request needs, asking tailscaled who
-//! the connection's peer is and checking its token or session, and [`decide`] reads the answer
-//! against the access table.
+//! the caller is and checking its token, session or pass, and [`decide`] reads the answer
+//! against the access table. [`doors`] is how someone off the tailnet comes by a pass.
 
 mod access;
+pub mod doors;
 mod name;
+pub mod passes;
 mod password;
 mod session;
 mod token;
 mod whois;
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,10 +24,14 @@ pub use session::LIFETIME;
 pub use token::{Tokens, mint};
 pub use whois::{SOCKET, Whois, on_tailnet};
 
+use crate::api::BankName;
+use crate::clock;
+use doors::Doors;
+use passes::Holder;
 use password::Guesses;
 use session::Sessions;
 
-/// The cookie a signed-in browser carries.
+/// The cookie of a browser signed in with the password.
 pub const COOKIE: &str = "mnemosyne_session";
 
 pub struct Gate {
@@ -34,8 +40,46 @@ pub struct Gate {
     password: Option<Password>,
     whois: Whois,
     names: Names,
+    proxies: Vec<IpAddr>,
+    doors: Option<Arc<Doors>>,
     sessions: Sessions,
     guesses: Guesses,
+}
+
+/// Whoever sent a request, and what they may do.
+#[derive(Clone, Debug)]
+pub struct Guest {
+    access: Access,
+    peer: Peer,
+    credential: Option<Credential>,
+    /// The host they called the server by, if it is not one of its names.
+    stranger: Option<String>,
+}
+
+impl Guest {
+    /// Who the guest is let in as, if it may do `op`. A node let in by its address alone also has
+    /// to call the server by one of its [`Names`].
+    pub fn may(&self, op: Op) -> Result<Principal, Denied> {
+        let principal = decide(self.access, &self.peer, self.credential.as_ref(), op)?;
+        match (&principal, &self.stranger) {
+            (Principal::Node(_), Some(host)) => Err(Denied::Misnamed(host.clone())),
+            _ => Ok(principal),
+        }
+    }
+
+    /// The tailnet node the guest is on, for what only one may do: say who else gets in.
+    pub fn node(&self) -> Result<&str, Denied> {
+        match (&self.peer, &self.stranger) {
+            (Peer::Tailnet { granted: true, .. }, Some(host)) => {
+                Err(Denied::Misnamed(host.clone()))
+            }
+            (Peer::Tailnet { node, granted }, _) => match granted {
+                true => Ok(node),
+                false => Err(Denied::NotGranted(node.clone())),
+            },
+            (Peer::Elsewhere, _) => Err(Denied::OffTailnet),
+        }
+    }
 }
 
 /// Why signing in failed.
@@ -63,6 +107,8 @@ impl Gate {
             password,
             whois,
             names,
+            proxies: Vec::new(),
+            doors: None,
             sessions: Sessions::default(),
             guesses: Guesses::default(),
         }
@@ -73,26 +119,95 @@ impl Gate {
         self.access.rule().credentials && self.password.is_some()
     }
 
-    /// Who a request from `from` with `headers` is, if it may do `op`. Tailscale is asked only
-    /// when the access mode lets tailnet nodes in, and only about a tailnet address. A node let
-    /// in by its address alone also has to call the server by one of its [`Names`].
+    /// The same gate behind reverse proxies at `proxies`, which it trusts to say who called them:
+    /// a caller of theirs is on the tailnet when the address they name is.
+    pub fn behind(mut self, proxies: Vec<IpAddr>) -> Self {
+        self.proxies = proxies;
+        self
+    }
+
+    /// The same gate with `doors` for those off the tailnet.
+    pub fn with_doors(mut self, doors: Doors) -> Self {
+        self.doors = Some(Arc::new(doors));
+        self
+    }
+
+    pub fn doors(&self) -> Option<&Arc<Doors>> {
+        self.doors.as_ref()
+    }
+
+    /// Who a request from `from` with `headers` is, if it may do `op`.
     pub async fn admit(
         &self,
         from: SocketAddr,
         headers: &HeaderMap,
         op: Op,
     ) -> Result<Principal, Denied> {
+        self.meet(from, headers, None).await.may(op)
+    }
+
+    /// Finds out who sent a request from `from` with `headers`: to use `bank` over MCP, or for
+    /// anything else without one. Tailscale is asked only when the access mode lets tailnet
+    /// nodes in, and only about a tailnet address.
+    pub async fn meet(
+        &self,
+        from: SocketAddr,
+        headers: &HeaderMap,
+        bank: Option<&BankName>,
+    ) -> Guest {
         let rule = self.access.rule();
-        let peer = match rule.tailnet {
-            true => self.whois.peer(from.ip()).await,
-            false => Peer::Elsewhere,
+        let peer = match self.address(from.ip(), headers).filter(|_| rule.tailnet) {
+            Some(address) => self.whois.peer(address).await,
+            None => Peer::Elsewhere,
         };
-        let credential = rule.credentials.then(|| self.credential(headers)).flatten();
-        let principal = decide(self.access, peer, credential, op)?;
-        match (&principal, self.names.stranger(headers)) {
-            (Principal::Node(_), Some(host)) => Err(Denied::Misnamed(host)),
-            _ => Ok(principal),
+        let mut credential = rule.credentials.then(|| self.credential(headers)).flatten();
+        let settled = matches!(peer, Peer::Tailnet { granted: true, .. })
+            || matches!(credential, Some(Credential::Token(_) | Credential::Session));
+        if !settled && let Some(holder) = self.holder(headers, bank).await {
+            credential = Some(Credential::Pass(holder));
         }
+        Guest {
+            access: self.access,
+            peer,
+            credential,
+            stranger: self.names.stranger(headers),
+        }
+    }
+
+    /// Where a request comes from: the peer, or the one a trusted proxy had as its own. A proxy
+    /// adds that at the end of `X-Forwarded-For`, and whatever stands before it is hearsay.
+    fn address(&self, peer: IpAddr, headers: &HeaderMap) -> Option<IpAddr> {
+        if !self.proxies.contains(&peer.to_canonical()) {
+            return Some(peer);
+        }
+        let chain = headers.get_all("x-forwarded-for").iter().next_back()?;
+        chain.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
+    }
+
+    /// Whose pass a request carries, if it is good for what it asks. A browser's comes as a
+    /// cookie and opens no MCP, an app's as a bearer token and opens its bank over MCP alone.
+    async fn holder(&self, headers: &HeaderMap, bank: Option<&BankName>) -> Option<Holder> {
+        let doors = Arc::clone(self.doors.as_ref()?);
+        let key = match bank {
+            Some(_) => bearer(headers)?.to_owned(),
+            None => cookie(headers, &doors.addresses.cookie(doors::PASS))?.to_owned(),
+        };
+        let found =
+            tokio::task::spawn_blocking(move || doors.passes.holder(&key, clock::now())).await;
+        let holder = match found {
+            Ok(Ok(pass)) => pass?.holder,
+            Ok(Err(error)) => {
+                eprintln!("mnemosyned: cannot look a pass up: {error}");
+                return None;
+            }
+            Err(_) => return None,
+        };
+        let fits = match (&holder, bank) {
+            (Holder::Browser, None) => true,
+            (Holder::App { bank: own, .. }, Some(bank)) => own == bank,
+            _ => false,
+        };
+        fits.then_some(holder)
     }
 
     /// A bearer token counts whether or not the server knows it; a session cookie the server
@@ -104,7 +219,7 @@ impl Gate {
                 None => Credential::Wrong,
             });
         }
-        session(headers)
+        cookie(headers, COOKIE)
             .filter(|id| self.sessions.live(id, Instant::now()))
             .map(|_| Credential::Session)
     }
@@ -131,15 +246,26 @@ impl Gate {
         }
     }
 
-    /// Ends the session `headers` carry, if any.
-    pub fn sign_out(&self, headers: &HeaderMap) {
-        if let Some(id) = session(headers) {
+    /// Ends the session and the pass `headers` carry, if any.
+    pub async fn sign_out(&self, headers: &HeaderMap) {
+        if let Some(id) = cookie(headers, COOKIE) {
             self.sessions.end(id);
+        }
+        let Some(doors) = self.doors.clone() else {
+            return;
+        };
+        if let Some(key) = cookie(headers, &doors.addresses.cookie(doors::PASS)) {
+            let key = key.to_owned();
+            let left = tokio::task::spawn_blocking(move || doors.passes.leave(&key)).await;
+            if let Ok(Err(error)) = left {
+                eprintln!("mnemosyned: cannot end a pass: {error}");
+            }
         }
     }
 }
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
+/// The bearer token a request carries.
+pub fn bearer(headers: &HeaderMap) -> Option<&str> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
     let (scheme, token) = value.split_once(' ')?;
     scheme
@@ -148,13 +274,14 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .filter(|token| !token.is_empty())
 }
 
-fn session(headers: &HeaderMap) -> Option<&str> {
+/// The cookie `name` a request carries.
+pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(name, _)| *name == COOKIE)
-        .map(|(_, id)| id.trim())
+        .find(|(own, _)| *own == name)
+        .map(|(_, value)| value.trim())
 }

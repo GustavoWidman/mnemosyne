@@ -43,9 +43,7 @@ impl Tokens {
 /// A fresh token and the tokens file line that lets it in as `name`.
 pub fn mint(name: &str) -> Result<(String, String), String> {
     name_fits(name)?;
-    let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes).map_err(|error| format!("no randomness: {error}"))?;
-    let token = hex(&bytes);
+    let token = secret()?;
     let line = format!("{name} {}", hex(&digest(&token)));
     Ok((token, line))
 }
@@ -60,11 +58,18 @@ fn name_fits(name: &str) -> Result<(), String> {
     }
 }
 
-fn digest(token: &str) -> [u8; 32] {
+/// 32 random bytes in hex.
+pub(crate) fn secret() -> Result<String, String> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(|error| format!("no randomness: {error}"))?;
+    Ok(hex(&bytes))
+}
+
+pub(super) fn digest(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
+fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

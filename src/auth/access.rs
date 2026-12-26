@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use super::passes::Holder;
+
 /// Who the server lets in, set once with `--access`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Access {
@@ -53,14 +55,18 @@ pub enum Peer {
     Elsewhere,
 }
 
-/// What a request carried to say who it is, as checked against the server's tokens and sessions.
+/// What a request carried to say who it is, as checked against the server's tokens, sessions and
+/// passes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Credential {
     /// A bearer token from the tokens file, by its name there.
     Token(String),
     /// A live session cookie, from signing in with the password.
     Session,
-    /// A bearer token the tokens file does not hold.
+    /// A pass that is good for what the request is about. Only a server that lets its tailnet in
+    /// gives them, and there they count whatever `credentials` says.
+    Pass(Holder),
+    /// A bearer token the server does not know.
     Wrong,
 }
 
@@ -76,6 +82,10 @@ pub enum Principal {
     Node(String),
     Token(String),
     Session,
+    /// A browser with a pass.
+    Browser,
+    /// An app with a pass, by its name.
+    App(String),
     /// Nobody in particular: a read on a public server.
     Anyone,
 }
@@ -83,8 +93,9 @@ pub enum Principal {
 impl fmt::Display for Principal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Node(name) | Self::Token(name) => f.write_str(name),
+            Self::Node(name) | Self::Token(name) | Self::App(name) => f.write_str(name),
             Self::Session => f.write_str("session"),
+            Self::Browser => f.write_str("browser"),
             Self::Anyone => f.write_str("anyone"),
         }
     }
@@ -101,6 +112,8 @@ pub enum Denied {
     NotGranted(String),
     /// Off the tailnet, on a server that answers only its tailnet.
     OffTailnet,
+    /// It has a pass that only reads.
+    ReadOnly,
     /// A tailnet node that reached the server by a name the server does not go by.
     Misnamed(String),
 }
@@ -110,7 +123,7 @@ impl Denied {
     pub fn status(&self) -> u16 {
         match self {
             Self::NoCredential | Self::WrongToken => 401,
-            Self::NotGranted(_) | Self::OffTailnet => 403,
+            Self::NotGranted(_) | Self::OffTailnet | Self::ReadOnly => 403,
             Self::Misnamed(_) => 421,
         }
     }
@@ -136,6 +149,9 @@ impl fmt::Display for Denied {
             Self::OffTailnet => f.write_str(
                 "This memory server answers only its tailnet. Reach it over tailscale.",
             ),
+            Self::ReadOnly => {
+                f.write_str("You were let in to read this memory, and not to write to it.")
+            }
             Self::Misnamed(host) => write!(
                 f,
                 "This memory server does not go by the name {host}. Use its tailnet name, or \
@@ -146,35 +162,46 @@ impl fmt::Display for Denied {
 }
 
 /// Whether a request from `peer` carrying `credential` may do `op` under `access`, and as whom.
+/// A node of the tailnet needs no pass, and one it carries takes nothing from it.
 pub fn decide(
     access: Access,
-    peer: Peer,
-    credential: Option<Credential>,
+    peer: &Peer,
+    credential: Option<&Credential>,
     op: Op,
 ) -> Result<Principal, Denied> {
     let rule = access.rule();
     if rule.credentials {
         match credential {
-            Some(Credential::Token(name)) => return Ok(Principal::Token(name)),
+            Some(Credential::Token(name)) => return Ok(Principal::Token(name.clone())),
             Some(Credential::Session) => return Ok(Principal::Session),
             Some(Credential::Wrong) => return Err(Denied::WrongToken),
-            None => {}
+            Some(Credential::Pass(_)) | None => {}
         }
     }
-    if rule.tailnet
-        && let Peer::Tailnet {
+    if rule.tailnet {
+        if let Peer::Tailnet {
             node,
             granted: true,
-        } = &peer
-    {
-        return Ok(Principal::Node(node.clone()));
+        } = peer
+        {
+            return Ok(Principal::Node(node.clone()));
+        }
+        if let Some(Credential::Pass(holder)) = credential {
+            return match holder {
+                Holder::Browser if op == Op::Read => Ok(Principal::Browser),
+                Holder::App { name, writes, .. } if *writes || op == Op::Read => {
+                    Ok(Principal::App(name.clone()))
+                }
+                _ => Err(Denied::ReadOnly),
+            };
+        }
     }
     if rule.open_reads && op == Op::Read {
         return Ok(Principal::Anyone);
     }
     Err(match (rule.credentials, peer) {
         (true, _) => Denied::NoCredential,
-        (false, Peer::Tailnet { node, .. }) => Denied::NotGranted(node),
+        (false, Peer::Tailnet { node, .. }) => Denied::NotGranted(node.clone()),
         (false, Peer::Elsewhere) => Denied::OffTailnet,
     })
 }

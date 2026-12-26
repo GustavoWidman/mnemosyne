@@ -1126,7 +1126,9 @@ version = "0.6.2"
 dependencies = [
  "argon2",
  "axum",
+ "base64",
  "clap",
+ "form_urlencoded",
  "futures-util",
  "getrandom 0.4.3",
  "jiff",

@@ -5,9 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use sha2::{Digest, Sha256};
-
-use super::token::hex;
+use super::token::{digest, secret};
 
 pub const LIFETIME: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
@@ -17,9 +15,7 @@ pub struct Sessions(Mutex<HashMap<[u8; 32], Instant>>);
 impl Sessions {
     /// A new session from `now`, by its id.
     pub fn start(&self, now: Instant) -> Result<String, String> {
-        let mut bytes = [0; 32];
-        getrandom::fill(&mut bytes).map_err(|error| format!("no randomness: {error}"))?;
-        let id = hex(&bytes);
+        let id = secret()?;
         let mut live = self.lock();
         live.retain(|_, ends| *ends > now);
         live.insert(digest(&id), now + LIFETIME);
@@ -39,8 +35,4 @@ impl Sessions {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
-}
-
-fn digest(id: &str) -> [u8; 32] {
-    Sha256::digest(id.as_bytes()).into()
 }

@@ -24,7 +24,22 @@
 //! | GET    | `…/live?after=`         |            | an event stream of [`Rows`] as they come   |
 //! | POST   | `…/import`              | [`Rows`]   | how much was imported                      |
 //! | POST   | `/auth/login`           | [`Login`]  | a session cookie                           |
-//! | POST   | `/auth/logout`          |            | the session ended                          |
+//! | POST   | `/auth/logout`          |            | the session or the browser's pass ended    |
+//!
+//! A server with a public address has doors for whoever is off its tailnet, which
+//! [`crate::auth::doors`] describes. The first four answer a tailnet node, or say so to
+//! everyone else:
+//!
+//! | Method | Path                    | Body       | Reply                                      |
+//! |--------|-------------------------|------------|--------------------------------------------|
+//! | GET    | `/auth/connect?…`       |            | JSON: the app that asks, [`Asked`]         |
+//! | POST   | `/auth/connect`         | [`Answer`] | JSON: where the browser goes, [`Go`]       |
+//! | GET    | `/auth/passes`          |            | JSON: who is let in, as [`PassRow`]s       |
+//! | DELETE | `/auth/passes/{id}`     |            | 204, the pass ended                        |
+//! | GET    | `/auth/enter`           |            | to the tailnet's `/auth/pass`, back to `/auth/return`, signed in |
+//! | GET    | `/oauth/authorize?…`    |            | to the page that asks someone              |
+//! | POST   | `/oauth/token`          | a form     | JSON: the next tokens                      |
+//! | GET    | `/.well-known/oauth-…`  |            | JSON: OAuth's metadata                     |
 //!
 //! `GET /healthz` answers `ok`, and `/mcp/{bank}` serves the same bank as MCP tools, through the
 //! same access gate (see [`crate::mcp`]). Nap, note, forget, setting the config and import are
@@ -43,6 +58,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::auth::doors::Ask;
 use crate::core::Knobs;
 
 /// What the client was invoked as. Replies start every command they name with it.
@@ -53,6 +69,9 @@ pub const AGENT: &str = "mnemosyne-agent";
 pub const PROJECT: &str = "mnemosyne-project";
 /// The agent's conversation.
 pub const SESSION: &str = "mnemosyne-session";
+
+/// A header on the refusal of a caller that is off the server's tailnet.
+pub const OFF_TAILNET: &str = "mnemosyne-off-tailnet";
 
 /// New memories, saved all or none. A retry with the same `request` returns the first ones' ids
 /// and writes nothing.
@@ -73,10 +92,69 @@ pub struct Hello {
     pub writes: bool,
     /// Whether the server takes a password at `/auth/login`.
     pub password: bool,
-    /// Whether it was let in by a session, which it can end at `/auth/logout`.
+    /// Where a browser off the tailnet can sign in, if the server lets it.
+    pub doors: Option<DoorsAt>,
+    /// Whether it was let in by a session or a pass, which it can end at `/auth/logout`.
     pub session: bool,
+    /// Whether it may say who else is let in.
+    pub node: bool,
     /// Why it may not read, when it may not.
     pub refusal: Option<String>,
+}
+
+/// The addresses a browser signs in between: it starts at `/auth/enter` on the site, and answers
+/// an app at `/-/connect` on the tailnet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoorsAt {
+    pub site: String,
+    pub tailnet: String,
+}
+
+/// What an app asks for, as the page puts it to someone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asked {
+    pub app: String,
+    /// The host that gets the answer.
+    pub host: String,
+    pub bank: String,
+    /// The tailnet node that asks, which is one that may answer.
+    pub node: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum May {
+    Read,
+    /// Read and write.
+    Write,
+}
+
+/// Someone's answer to an app: what it may do, or nothing at all.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answer {
+    pub ask: Ask,
+    pub allow: Option<May>,
+}
+
+/// Where the browser goes with the answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Go {
+    pub to: String,
+}
+
+/// A browser or an app that was let in from off the tailnet. An app has a name and a bank.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassRow {
+    pub id: i64,
+    pub app: Option<String>,
+    pub bank: Option<String>,
+    pub writes: bool,
+    /// The node that let it in.
+    pub node: String,
+    /// When it was let in, was last here and has to be let in again, in unix milliseconds.
+    pub made: i64,
+    pub seen: i64,
+    pub ends: i64,
 }
 
 /// Signing in with the server's password.
