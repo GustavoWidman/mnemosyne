@@ -58,7 +58,8 @@ pub type Reply = Result<String, Failure>;
 
 pub struct Service {
     state: Mutex<State>,
-    changes: watch::Sender<()>,
+    /// Sent to on every write. It holds whether the server is stopping.
+    changes: watch::Sender<bool>,
 }
 
 struct State {
@@ -76,13 +77,22 @@ impl Service {
                 leases: Leases::new(lease),
                 sessions: Sessions::default(),
             }),
-            changes: watch::Sender::new(()),
+            changes: watch::Sender::new(false),
         })
     }
 
-    /// Notices every write to any bank.
-    pub fn changes(&self) -> watch::Receiver<()> {
+    /// Notices every write to any bank, and turns true once the server is stopping.
+    pub fn changes(&self) -> watch::Receiver<bool> {
         self.changes.subscribe()
+    }
+
+    fn changed(&self) {
+        self.changes.send_modify(|_| ());
+    }
+
+    /// Ends every live stream, which would otherwise keep a stopping server waiting.
+    pub fn close(&self) {
+        self.changes.send_replace(true);
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -96,7 +106,7 @@ impl Service {
     pub fn create(&self, name: &BankName, voice: &Voice) -> Result<(bool, String), Failure> {
         let mut state = self.lock();
         let created = state.store.create(name.as_str(), clock::now())?;
-        self.changes.send_replace(());
+        self.changed();
         let instructions = voice.say(Command::Instructions);
         let tell = format!(
             "Print the instructions for your agents' CLAUDE.md or AGENTS.md: {instructions}"
@@ -193,7 +203,7 @@ impl Service {
                 origin: &caller.origin,
             },
         )?;
-        self.changes.send_replace(());
+        self.changed();
         let read = store.read(&bank);
         let news = match told {
             Some(told) => project_news(&read, &bank, told, caller)?,
@@ -256,7 +266,7 @@ impl Service {
         store
             .save(&bank, block, &text, stamp(caller))
             .map_err(|error| refused(error, &caller.voice))?;
-        self.changes.send_replace(());
+        self.changed();
         leases.release(&bank.name, block);
         let read = store.read(&bank);
         let next = leases.take(&bank.name, Gaps::read(&read)?.ready(), Instant::now());
@@ -340,7 +350,7 @@ impl Service {
         let bank = state.bank(name, &caller.voice)?;
         let block: Block = block.trim().parse().map_err(refuse)?;
         let gone = state.store.forget(&bank, block, stamp(caller))?;
-        self.changes.send_replace(());
+        self.changed();
         let nap = caller.voice.say(Command::NextNap);
         match gone {
             0 => Err(Failure::Refused(format!(
@@ -437,7 +447,7 @@ impl Service {
                 }
                 core::Error::Store(error) => Failure::Store(error),
             })?;
-        self.changes.send_replace(());
+        self.changed();
         Ok(format!(
             "Imported {} and {} into {name}. Read it: {}",
             plural(rows.memories.len() as u64, "memory", "memories"),

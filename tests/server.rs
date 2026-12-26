@@ -1,10 +1,11 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader};
 use std::time::Duration;
 
 use common::{Server, new_note, note, ok, prompted};
-use mnemosyne::api::WakeQuery;
+use mnemosyne::api::{Rows, WakeQuery};
 use mnemosyne::client::Client;
 
 fn saved_id(reply: &str) -> u64 {
@@ -299,4 +300,32 @@ fn the_whole_document_reads_in_one_reply_and_ends_like_the_last_part() {
         .call()
         .unwrap();
     assert_eq!(refused.status(), 400);
+}
+
+#[test]
+fn a_live_stream_brings_each_memory_and_ends_with_the_server() {
+    let server = Server::start(Duration::ZERO);
+    let client = server.client("work");
+    ok(client.init().unwrap());
+    note(&client, "the first");
+
+    let url = format!("{}/v1/banks/work/live?after=0", server.url);
+    let response = ureq::get(url)
+        .header("authorization", format!("Bearer {}", server.token))
+        .call()
+        .unwrap();
+    let mut lines = BufReader::new(response.into_body().into_reader()).lines();
+    let mut next = || {
+        let data = lines.find_map(|line| line.unwrap().strip_prefix("data: ").map(str::to_owned));
+        data.map(|data| serde_json::from_str::<Rows>(&data).unwrap())
+    };
+    assert_eq!(next().unwrap().memories[0].4, "the first");
+    note(&client, "the second");
+    let news = next().unwrap();
+    assert_eq!(news.memories.len(), 1);
+    assert_eq!(news.memories[0].4, "the second");
+
+    let stopping = std::thread::spawn(move || drop(server));
+    assert!(next().is_none());
+    stopping.join().unwrap();
 }

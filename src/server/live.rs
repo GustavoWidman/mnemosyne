@@ -1,5 +1,6 @@
 //! A bank as it changes: an event stream of the [`Rows`] written after the reader's mark. Each
-//! event's id is the mark it reaches, so a browser that reconnects goes on from there.
+//! event's id is the mark it reaches, so a browser that reconnects goes on from there. A stopping
+//! server ends its streams.
 //!
 //! [`Rows`]: crate::api::Rows
 
@@ -46,7 +47,9 @@ pub async fn live(
                 if !std::mem::take(&mut first) {
                     changes.changed().await.ok()?;
                 }
-                changes.borrow_and_update();
+                if *changes.borrow_and_update() {
+                    return None;
+                }
                 let (name, voice) = (bank.clone(), voice.clone());
                 let rows = run(Arc::clone(&service), move |s| s.rows(&name, after, &voice));
                 let rows = rows.await.ok()?;
