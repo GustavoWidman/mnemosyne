@@ -3,6 +3,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::process::Command;
 use std::time::Duration;
 
 use common::{Server, new_note, note, ok, prompted};
@@ -301,6 +302,20 @@ fn the_whole_document_reads_in_one_reply_and_ends_like_the_last_part() {
         .call()
         .unwrap();
     assert_eq!(refused.status(), 400);
+}
+
+#[test]
+fn the_server_does_not_start_in_a_time_zone_it_does_not_know() {
+    let dir = tempfile::tempdir().unwrap();
+    let done = Command::new(env!("CARGO_BIN_EXE_mnemosyned"))
+        .arg("--database")
+        .arg(dir.path().join("memory.sqlite"))
+        .env("TZ", "Atlantis/Poseidonis")
+        .output()
+        .unwrap();
+    assert!(!done.status.success());
+    let said = String::from_utf8(done.stderr).unwrap();
+    assert!(said.contains("TZ=Atlantis/Poseidonis"), "{said}");
 }
 
 #[test]
