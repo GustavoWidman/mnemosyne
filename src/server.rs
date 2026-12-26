@@ -3,6 +3,7 @@
 
 mod listener;
 mod live;
+mod site;
 
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -17,7 +18,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any_service, get, post, put};
+use axum::routing::{any, any_service, get, post, put};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tower_http::compression::CompressionLayer;
@@ -47,13 +48,15 @@ impl FromRef<App> for Arc<Service> {
     }
 }
 
-pub fn router(service: Arc<Service>, gate: Arc<Gate>) -> Router {
+/// Every route, and the dashboard built in `web` on the rest.
+pub fn router(service: Arc<Service>, gate: Arc<Gate>, web: Option<&std::path::Path>) -> Router {
     let app = App { service, gate };
     let mcp = mcp::service(Arc::clone(&app.service));
-    Router::new()
+    let api = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
+        .route("/v1/hello", get(hello))
         .route("/v1/banks", get(banks))
         .route("/v1/banks/{bank}", put(create))
         .route("/v1/banks/{bank}/wake", get(wake))
@@ -79,7 +82,12 @@ pub fn router(service: Arc<Service>, gate: Arc<Gate>) -> Router {
             "/mcp/{bank}",
             any_service(mcp).layer(middleware::from_fn_with_state(app.clone(), visit)),
         )
-        .with_state(app)
+        .route("/v1/{*path}", any(|| async { StatusCode::NOT_FOUND }));
+    match web {
+        Some(dir) => api.merge(site::site(dir)),
+        None => api,
+    }
+    .with_state(app)
 }
 
 /// Serves `service` on every one of `listeners` until `shutdown` resolves, then lets requests
@@ -90,9 +98,10 @@ pub async fn serve(
     certificate: Option<Certificate>,
     service: Arc<Service>,
     gate: Arc<Gate>,
+    web: Option<&std::path::Path>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    let app = router(service, gate).into_make_service_with_connect_info::<Peer>();
+    let app = router(service, gate, web).into_make_service_with_connect_info::<Peer>();
     let tls = certificate.map(Certificate::acceptor);
     let (stop, stopped) = tokio::sync::watch::channel(());
     let mut servers = JoinSet::new();
@@ -148,7 +157,7 @@ fn peer(parts: &Parts) -> SocketAddr {
         .extensions
         .get::<ConnectInfo<Peer>>()
         .map_or(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)), |info| {
-            info.0.0
+            info.0.address
         })
 }
 
@@ -235,8 +244,29 @@ fn denied(denied: Denied) -> Response {
     response
 }
 
+/// Who a browser is to the server and what it may do. It answers anyone, so a page knows
+/// whether to ask for a password.
+async fn hello(State(app): State<App>, parts: Parts) -> Response {
+    let from = peer(&parts);
+    let write = app.gate.admit(from, &parts.headers, Op::Write).await;
+    let read = match &write {
+        Ok(principal) => Ok(principal.clone()),
+        Err(_) => app.gate.admit(from, &parts.headers, Op::Read).await,
+    };
+    let hello = api::Hello {
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        reads: read.is_ok(),
+        writes: write.is_ok(),
+        password: app.gate.takes_password(),
+        session: matches!(read, Ok(Principal::Session)),
+        refusal: read.err().map(|denied| denied.to_string()),
+    };
+    ([(header::CACHE_CONTROL, "no-store")], Json(hello)).into_response()
+}
+
 async fn login(
     State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
     headers: HeaderMap,
     Json(login): Json<api::Login>,
 ) -> Response {
@@ -260,26 +290,30 @@ async fn login(
             return (StatusCode::INTERNAL_SERVER_ERROR, text).into_response();
         }
     };
-    let cookie = cookie(&headers, &id, auth::LIFETIME.as_secs());
+    let cookie = cookie(peer, &headers, &id, auth::LIFETIME.as_secs());
     ([(header::SET_COOKIE, cookie)], "Signed in.").into_response()
 }
 
-async fn logout(State(app): State<App>, headers: HeaderMap) -> Response {
+async fn logout(
+    State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    headers: HeaderMap,
+) -> Response {
     app.gate.sign_out(&headers);
     (
-        [(header::SET_COOKIE, cookie(&headers, "", 0))],
+        [(header::SET_COOKIE, cookie(peer, &headers, "", 0))],
         "Signed out.",
     )
         .into_response()
 }
 
-/// The session cookie, `Secure` when the request reached the proxy in front over https. Only
-/// the cookie's flags trust that header: who the caller is never comes from it.
-fn cookie(headers: &HeaderMap, id: &str, seconds: u64) -> String {
-    let https = headers
+/// The session cookie, `Secure` when the request came over https, to here or to a proxy in
+/// front. Only the cookie's flags trust the proxy's header: who the caller is never comes from it.
+fn cookie(peer: Peer, headers: &HeaderMap, id: &str, seconds: u64) -> String {
+    let proxied = headers
         .get("x-forwarded-proto")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"));
+        .and_then(|value| value.to_str().ok());
+    let https = peer.tls || proxied.is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"));
     let secure = if https { "; Secure" } else { "" };
     format!(
         "{}={id}; Path=/; Max-Age={seconds}; HttpOnly; SameSite=Strict{secure}",

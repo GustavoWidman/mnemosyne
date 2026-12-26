@@ -175,12 +175,18 @@ impl axum::serve::Listener for Listener {
     }
 }
 
-/// The address a request's connection comes from.
+/// The other end of a request's connection.
 #[derive(Clone, Copy, Debug)]
-pub struct Peer(pub SocketAddr);
+pub struct Peer {
+    pub address: SocketAddr,
+    pub tls: bool,
+}
 
 impl Connected<IncomingStream<'_, Listener>> for Peer {
     fn connect_info(stream: IncomingStream<'_, Listener>) -> Self {
-        Self(*stream.remote_addr())
+        Self {
+            address: *stream.remote_addr(),
+            tls: matches!(stream.io(), Either::Right(_)),
+        }
     }
 }

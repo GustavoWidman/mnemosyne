@@ -24,7 +24,7 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "s
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 tokio-util = "0.7"
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
-tower-http = { version = "0.7.1", default-features = false, features = ["compression-gzip"] }
+tower-http = { version = "0.7.1", default-features = false, features = ["compression-gzip", "fs"] }
 ureq = { version = "3.5.2", features = ["json"] }
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
 

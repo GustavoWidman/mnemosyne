@@ -34,11 +34,17 @@ impl Server {
     }
 
     pub fn with(lease: Duration, access: Access, password: Option<Password>) -> Self {
-        Self::build(lease, access, password, None)
+        Self::build(lease, access, password, None, None)
     }
 
     pub fn with_tls(certificate: Certificate) -> Self {
-        Self::build(Duration::ZERO, Access::Password, None, Some(certificate))
+        let certificate = Some(certificate);
+        Self::build(Duration::ZERO, Access::Password, None, certificate, None)
+    }
+
+    /// A server of the dashboard in `web`.
+    pub fn with_web(access: Access, password: Option<Password>, web: PathBuf) -> Self {
+        Self::build(Duration::ZERO, access, password, None, Some(web))
     }
 
     fn build(
@@ -46,6 +52,7 @@ impl Server {
         access: Access,
         password: Option<Password>,
         certificate: Option<Certificate>,
+        web: Option<PathBuf>,
     ) -> Self {
         let (token, line) = auth::mint(AGENT).unwrap();
         let whois = Whois {
@@ -73,9 +80,16 @@ impl Server {
                 let shutdown = async {
                     let _ = stopped.await;
                 };
-                server::serve(vec![listener], certificate, service, gate, shutdown)
-                    .await
-                    .unwrap();
+                server::serve(
+                    vec![listener],
+                    certificate,
+                    service,
+                    gate,
+                    web.as_deref(),
+                    shutdown,
+                )
+                .await
+                .unwrap();
             });
         });
         Self {
