@@ -271,7 +271,9 @@ in
         tailnet.fail(f"curl -sf {API}{rows}")
 
         def there(head: str) -> str:
-            return re.search(r"(?mi)^location: https://[^/]+(\S+)", head).group(1)
+            found = re.search(r"(?mi)^location: https://[^/]+(\S+)", head)
+            assert found, head
+            return found.group(1)
 
         def cookie(head: str, name: str) -> str:
             found = re.search(rf"(?mi)^set-cookie: (__Host-{name}=[^;]+); .*Secure", head)
