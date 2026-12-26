@@ -1,102 +1,181 @@
-use std::collections::VecDeque;
-use std::fmt;
-use std::str::FromStr;
+use std::fmt::Write;
 
 use regex::{Regex, RegexBuilder};
 
 use super::refusal::plural;
-use super::{Command, Knobs, Memory, Voice};
+use super::{Command, Knobs, Newest, Voice};
 
-/// A search over memories: a case-insensitive regex matched against each memory's line,
-/// `#<id> <date> <text>`.
+/// How many memories a search answers with when none holds everything it asked for.
+const PARTIAL_LINES: usize = 20;
+
+/// What a search looks for: terms that must all match a memory's line, `#<id> <date> <text>`, in
+/// any order. Each is a case-insensitive regex, or plain text where it is not a valid one.
 #[derive(Clone, Debug)]
-pub struct Pattern(Regex);
+pub struct Query {
+    terms: Vec<Term>,
+}
 
-impl Pattern {
-    pub fn matches(&self, memory: &Memory) -> bool {
-        self.0.is_match(&memory.to_string())
+#[derive(Clone, Debug)]
+struct Term {
+    text: String,
+    regex: Regex,
+    /// The text is no regex, so it is searched for as it is written.
+    literal: bool,
+}
+
+impl Query {
+    pub fn new<S: AsRef<str>>(terms: &[S]) -> Self {
+        let terms = terms.iter().map(|term| term.as_ref().trim());
+        Self {
+            terms: terms.filter(|term| !term.is_empty()).map(term).collect(),
+        }
+    }
+
+    /// The same search with every word a term of its own, if any term has several.
+    pub fn words(&self) -> Option<Self> {
+        let words: Vec<&str> = self
+            .terms
+            .iter()
+            .flat_map(|term| term.text.split_whitespace())
+            .collect();
+        (words.len() > self.terms.len()).then(|| Self::new(&words))
+    }
+
+    /// How many of the terms match `line`.
+    fn hits(&self, line: &str) -> usize {
+        let hits = self.terms.iter().filter(|term| term.regex.is_match(line));
+        hits.count()
+    }
+
+    fn quoted(&self) -> String {
+        let terms: Vec<String> = self
+            .terms
+            .iter()
+            .map(|term| format!("\"{}\"", term.text))
+            .collect();
+        terms.join(", ")
     }
 }
 
-impl FromStr for Pattern {
-    type Err = PatternError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        RegexBuilder::new(s)
-            .case_insensitive(true)
-            .build()
-            .map(Self)
-            .map_err(|error| PatternError(error.to_string()))
+fn term(text: &str) -> Term {
+    let build = |pattern: &str| RegexBuilder::new(pattern).case_insensitive(true).build();
+    let (regex, literal) = match build(text) {
+        Ok(regex) => (regex, false),
+        Err(_) => (
+            build(&regex::escape(text)).expect("escaped text is a regex"),
+            true,
+        ),
+    };
+    Term {
+        text: text.to_owned(),
+        regex,
+        literal,
     }
 }
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PatternError(String);
-
-impl fmt::Display for PatternError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "That pattern is not a valid regex. Fix it and search again.\n{}",
-            self.0
-        )
-    }
-}
-
-impl std::error::Error for PatternError {}
 
 /// The reply to a search, built while the store streams every memory past it, oldest first.
 ///
-/// It keeps only the newest matches that fit in one part, so a broad pattern over a long log
-/// holds one part's worth of lines, never the log.
+/// It keeps the memories that match the most terms, the newest of them that fit one part.
 #[derive(Clone, Debug)]
 pub struct Recall {
-    pattern: Pattern,
-    part_bytes: usize,
-    kept: VecDeque<String>,
-    bytes: usize,
-    hits: u64,
+    query: Query,
+    /// The query is another one's words, tried because nothing matched it as written.
+    reworded: Option<Query>,
+    best: usize,
+    kept: Newest,
 }
 
 impl Recall {
-    pub fn new(pattern: Pattern, knobs: &Knobs) -> Self {
+    pub fn new(query: Query, limit: Option<usize>, knobs: &Knobs) -> Self {
         Self {
-            pattern,
-            part_bytes: knobs.part_bytes,
-            kept: VecDeque::new(),
-            bytes: 0,
-            hits: 0,
+            query,
+            reworded: None,
+            best: 0,
+            kept: Newest::new(limit.unwrap_or(usize::MAX).max(1), knobs.part_bytes),
         }
     }
 
-    pub fn offer(&mut self, memory: &Memory) {
-        if !self.pattern.matches(memory) {
+    pub fn offer(&mut self, line: &str) {
+        let hits = self.query.hits(line);
+        if hits < self.best || (hits == 0 && !self.query.terms.is_empty()) {
             return;
         }
-        let line = memory.to_string();
-        self.hits += 1;
-        self.bytes += line.len() + 1;
-        self.kept.push_back(line);
-        while self.bytes > self.part_bytes && self.kept.len() > 1 {
-            let oldest = self.kept.pop_front().expect("more than one line");
-            self.bytes -= oldest.len() + 1;
+        if hits > self.best {
+            self.best = hits;
+            self.kept.clear();
         }
+        self.kept.push(line.to_owned());
+    }
+
+    /// The search to run instead when nothing matched every term: the same one word by word.
+    pub fn reword(&self) -> Option<Self> {
+        if self.complete() {
+            return None;
+        }
+        let words = self.query.words()?;
+        let mut kept = self.kept.clone();
+        kept.clear();
+        Some(Self {
+            query: words,
+            reworded: Some(self.query.clone()),
+            best: 0,
+            kept,
+        })
+    }
+
+    /// Whether what is kept matches every term.
+    fn complete(&self) -> bool {
+        self.best == self.query.terms.len()
     }
 
     pub fn render(&self, voice: &Voice) -> String {
-        if self.hits == 0 {
-            return "No memory matches.".to_owned();
+        let mut out = String::new();
+        let asked = self.reworded.as_ref().unwrap_or(&self.query);
+        for term in asked.terms.iter().filter(|term| term.literal) {
+            let text = &term.text;
+            writeln!(
+                out,
+                "\"{text}\" is not a valid regex, so it was searched for as plain text."
+            )
+            .unwrap();
         }
-        let mut out: String = self.kept.iter().map(|line| format!("{line}\n")).collect();
-        let matches = plural(self.hits, "match", "matches");
-        if self.kept.len() as u64 == self.hits {
-            out.push_str(&format!("{matches}."));
+        let terms = self.query.terms.len();
+        if self.kept.is_empty() || (!self.complete() && self.best * 2 < terms) {
+            out.push_str("No memory matches.");
+            return out;
+        }
+        let mut skip = 0;
+        if !self.complete() {
+            skip = self.kept.len().saturating_sub(PARTIAL_LINES);
+            writeln!(
+                out,
+                "No memory matches all of {}. These match {} of the {terms}:",
+                self.query.quoted(),
+                self.best
+            )
+            .unwrap();
+        } else if self.reworded.is_some() {
+            writeln!(
+                out,
+                "No memory matches {} as written. These match every word:",
+                asked.quoted()
+            )
+            .unwrap();
+        }
+        for line in self.kept.lines().skip(skip) {
+            writeln!(out, "{line}").unwrap();
+        }
+        let (shown, all) = (self.kept.len() - skip, self.kept.offered());
+        let matches = plural(all, "match", "matches");
+        if shown as u64 == all {
+            write!(out, "{matches}.").unwrap();
         } else {
-            out.push_str(&format!(
-                "The newest {} of {matches}. Narrow the pattern: {}",
-                self.kept.len(),
+            write!(
+                out,
+                "The newest {shown} of {matches}. Narrow it with another word: {}",
                 voice.say(Command::Recall)
-            ));
+            )
+            .unwrap();
         }
         out
     }

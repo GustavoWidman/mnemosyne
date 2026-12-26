@@ -1,7 +1,6 @@
 use std::convert::Infallible;
 
-use super::tree::sizes;
-use super::{Block, Date, Entry, Error, Memory, MemoryId, Refusal, pending, pending_count};
+use super::{Block, Date, Entry, Error, Level, Memory, MemoryId, Refusal};
 
 /// A consistent read of the memory at a mark: the memories and summaries written up to it.
 ///
@@ -12,7 +11,7 @@ use super::{Block, Date, Entry, Error, Memory, MemoryId, Refusal, pending, pendi
 pub trait Snapshot {
     type Error;
 
-    /// How many memories and summaries were written up to this read.
+    /// The mark this read is at.
     fn mark(&self) -> Result<u64, Self::Error>;
 
     fn memory_count(&self) -> Result<u64, Self::Error>;
@@ -22,61 +21,27 @@ pub trait Snapshot {
 
     fn summary(&self, block: Block) -> Result<Option<Entry>, Self::Error>;
 
-    /// How many summaries of blocks of `size` exist. They are always blocks `0..n` of that size.
-    fn level_len(&self, size: u64) -> Result<u64, Self::Error>;
+    /// Which blocks of `size` have summaries.
+    fn level(&self, size: u64) -> Result<Level, Self::Error>;
 }
 
-fn levels<S: Snapshot>(snapshot: &S, t: u64) -> Result<impl Fn(u64) -> u64, S::Error> {
-    let lens = sizes(t)
-        .map(|size| snapshot.level_len(size))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(move |size: u64| lens[size.trailing_zeros() as usize - 1])
-}
-
-/// The next block to compress: the smallest, then oldest, with no summary yet.
-pub fn next_nap<S: Snapshot>(snapshot: &S) -> Result<Option<Block>, S::Error> {
-    let len = snapshot.memory_count()?;
-    Ok(pending(len, levels(snapshot, len)?).next())
-}
-
-/// Every block [`admit`] accepts now, smallest first: at each size, the first block with no
-/// summary, when all its memories exist and its halves have summaries.
-///
-/// Its first block is [`next_nap`]'s. Agents working in parallel take different ones.
-pub fn ready<S: Snapshot>(snapshot: &S) -> Result<Vec<Block>, S::Error> {
-    let len = snapshot.memory_count()?;
-    let level_len = levels(snapshot, len)?;
-    Ok(sizes(len)
-        .filter_map(|size| {
-            let index = level_len(size);
-            let block = Block::new(index * size, size).expect("an aligned block");
-            let halves = size == 2 || level_len(size / 2) >= 2 * index + 2;
-            (block.end() <= len && halves).then_some(block)
-        })
-        .collect())
-}
-
-/// How many blocks have no summary yet.
-pub fn waiting<S: Snapshot>(snapshot: &S) -> Result<u64, S::Error> {
-    let len = snapshot.memory_count()?;
-    Ok(pending_count(len, levels(snapshot, len)?))
-}
-
-/// Accepts a summary of `block` only where it keeps the tree whole: every memory in the block
-/// exists, the blocks before it at its size have summaries, and so do its halves.
+/// Accepts a summary of `block` only where there is something to summarize: every memory in the
+/// block exists, its halves have summaries, and it has none itself.
 pub fn admit<S: Snapshot>(snapshot: &S, block: Block) -> Result<(), Error<S::Error>> {
     let len = snapshot.memory_count().map_err(Error::Store)?;
     if block.end() > len {
         return Err(Refusal::Incomplete { block, len }.into());
     }
-    let have = snapshot.level_len(block.size()).map_err(Error::Store)?;
-    if block.index() < have {
+    let level = snapshot.level(block.size()).map_err(Error::Store)?;
+    if level.has(block.index()) {
         return Err(Refusal::Saved { block }.into());
     }
-    let halves = block.size() == 2
-        || snapshot.level_len(block.size() / 2).map_err(Error::Store)? >= 2 * block.index() + 2;
-    if block.index() > have || !halves {
-        return Err(Refusal::OutOfOrder { block }.into());
+    if block.size() > 2 {
+        let halves = snapshot.level(block.size() / 2).map_err(Error::Store)?;
+        let first = 2 * block.index();
+        if !halves.has(first) || !halves.has(first + 1) {
+            return Err(Refusal::Early { block }.into());
+        }
     }
     Ok(())
 }
@@ -85,7 +50,9 @@ pub fn admit<S: Snapshot>(snapshot: &S, block: Block) -> Result<(), Error<S::Err
 #[derive(Clone, Debug, Default)]
 pub struct InMemory {
     memories: Vec<Memory>,
-    levels: Vec<Vec<Entry>>,
+    /// By size, then by position.
+    levels: Vec<Vec<Option<Entry>>>,
+    mark: u64,
 }
 
 impl InMemory {
@@ -96,6 +63,7 @@ impl InMemory {
     pub fn note(&mut self, date: Date, text: Entry) -> MemoryId {
         let id = MemoryId(self.memories.len() as u64);
         self.memories.push(Memory { id, date, text });
+        self.mark += 1;
         id
     }
 
@@ -105,12 +73,28 @@ impl InMemory {
             Error::Refused(refusal) => refusal,
             Error::Store(never) => match never {},
         })?;
-        let level = level(block.size());
+        let (level, index) = (level(block.size()), block.index() as usize);
         if self.levels.len() <= level {
             self.levels.resize_with(level + 1, Vec::new);
         }
-        self.levels[level].push(text);
+        let level = &mut self.levels[level];
+        if level.len() <= index {
+            level.resize(index + 1, None);
+        }
+        level[index] = Some(text);
+        self.mark += 1;
         Ok(())
+    }
+
+    /// Drops the summary of `block` and of every block that covers it.
+    pub fn forget(&mut self, block: Block) {
+        let first = level(block.size());
+        for (above, level) in self.levels.iter_mut().skip(first).enumerate() {
+            if let Some(summary) = level.get_mut(block.index() as usize >> above) {
+                *summary = None;
+            }
+        }
+        self.mark += 1;
     }
 }
 
@@ -122,8 +106,7 @@ impl Snapshot for InMemory {
     type Error = Infallible;
 
     fn mark(&self) -> Result<u64, Infallible> {
-        let summaries: usize = self.levels.iter().map(Vec::len).sum();
-        Ok(self.memories.len() as u64 + summaries as u64)
+        Ok(self.mark)
     }
 
     fn memory_count(&self) -> Result<u64, Infallible> {
@@ -138,13 +121,20 @@ impl Snapshot for InMemory {
         let level = self.levels.get(level(block.size()));
         Ok(level
             .and_then(|level| level.get(block.index() as usize))
-            .cloned())
+            .cloned()
+            .flatten())
     }
 
-    fn level_len(&self, size: u64) -> Result<u64, Infallible> {
-        Ok(self
-            .levels
-            .get(level(size))
-            .map_or(0, |level| level.len() as u64))
+    fn level(&self, size: u64) -> Result<Level, Infallible> {
+        let Some(level) = self.levels.get(level(size)) else {
+            return Ok(Level::default());
+        };
+        Ok(Level {
+            written: level.len() as u64,
+            missing: (0..)
+                .zip(level)
+                .filter_map(|(index, summary)| summary.is_none().then_some(index))
+                .collect(),
+        })
     }
 }

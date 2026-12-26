@@ -1,23 +1,29 @@
 //! Every bank in one SQLite database. The server is its only writer, and every write is one
 //! transaction.
 //!
-//! A bank is one memory: its knobs, its log of memories and its summaries. `seq` numbers the
-//! bank's memories and summaries together in the order they were written, and the bank's own
-//! `seq` is its mark: a read at a mark sees exactly the rows whose `seq` is at most that mark.
+//! A bank is one memory: its knobs, its log of memories and its summaries. `seq` numbers what
+//! changes in a bank, in order, and the bank's own `seq` is its mark. A read at a mark sees
+//! exactly the rows whose `seq` is at most that mark, and a replica that has every row up to a
+//! mark catches up with the rows past it. A forgotten summary keeps its row, with no text and a
+//! `seq` of its own, so replicas hear of it like of anything else.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
+use crate::api::{MemoryRow, OriginRow, Rows, SummaryRow};
 use crate::core::{
-    Block, Date, Entry, Error, Knobs, Memory, MemoryId, Refusal, Snapshot, Span, admit,
+    Block, Date, Entry, Error, Knobs, Level, Memory, MemoryId, Origin, Refusal, Snapshot, admit,
 };
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE banks (
-    name TEXT PRIMARY KEY,
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    created INTEGER NOT NULL,
     wake_lines INTEGER NOT NULL,
     entry_bytes INTEGER NOT NULL,
     part_bytes INTEGER NOT NULL,
@@ -25,69 +31,99 @@ CREATE TABLE banks (
     seq INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
-CREATE TABLE memories (
-    bank TEXT NOT NULL REFERENCES banks (name),
-    id INTEGER NOT NULL,
-    date TEXT NOT NULL,
-    text TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    at INTEGER NOT NULL,
-    source TEXT NOT NULL,
-    request TEXT,
-    PRIMARY KEY (bank, id),
-    UNIQUE (bank, request)
+CREATE TABLE origins (
+    id INTEGER PRIMARY KEY,
+    node TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    project TEXT NOT NULL,
+    session TEXT NOT NULL,
+    UNIQUE (node, agent, project, session)
 ) STRICT;
+
+CREATE TABLE memories (
+    bank INTEGER NOT NULL REFERENCES banks (id),
+    id INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    at INTEGER,
+    origin INTEGER NOT NULL REFERENCES origins (id),
+    text TEXT NOT NULL,
+    PRIMARY KEY (bank, id)
+) STRICT, WITHOUT ROWID;
+CREATE UNIQUE INDEX memories_by_seq ON memories (bank, seq);
+CREATE INDEX memories_by_origin ON memories (bank, origin, id);
 
 CREATE TABLE summaries (
-    bank TEXT NOT NULL REFERENCES banks (name),
+    bank INTEGER NOT NULL REFERENCES banks (id),
     size INTEGER NOT NULL,
     idx INTEGER NOT NULL,
-    text TEXT NOT NULL,
     seq INTEGER NOT NULL,
-    at INTEGER NOT NULL,
-    source TEXT NOT NULL,
+    at INTEGER,
+    origin INTEGER NOT NULL REFERENCES origins (id),
+    text TEXT,
     PRIMARY KEY (bank, size, idx)
-) STRICT;
+) STRICT, WITHOUT ROWID;
+CREATE UNIQUE INDEX summaries_by_seq ON summaries (bank, seq);
+CREATE INDEX summaries_missing ON summaries (bank, size, idx) WHERE text IS NULL;
+
+CREATE TABLE requests (
+    bank INTEGER NOT NULL REFERENCES banks (id),
+    request TEXT NOT NULL,
+    first INTEGER NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (bank, request)
+) STRICT, WITHOUT ROWID;
 ";
 
-/// Who wrote a row and when: the server's clock in unix milliseconds, and who the server let in
-/// to write it.
+/// Who writes a row, and when by the server's clock, in unix milliseconds. Rows from a memory
+/// that kept no times have none.
 #[derive(Clone, Copy, Debug)]
 pub struct Stamp<'a> {
-    pub at: i64,
-    pub source: &'a str,
+    pub at: Option<i64>,
+    pub origin: &'a Origin,
 }
 
-/// Who wrote a row and when, as the store keeps it: the [`Stamp`] it was written with.
+/// One bank: the key of its rows, and its knobs.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Written {
-    /// The server's clock, in unix milliseconds.
-    pub at: i64,
-    pub source: String,
-}
-
-/// The summaries `forget` drops for a block: the block's own, and every summary at its size and
-/// above that covers it or comes after it. `?1` is the bank, `?2` the block's size, `?3` its
-/// first memory.
-const FORGOTTEN: &str = "bank = ?1 AND size >= ?2 AND (idx + 1) * size > ?3";
-
-/// The content of one bank, oldest first: what import takes and export gives.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Contents {
+pub struct Bank {
+    id: i64,
+    pub name: String,
     pub knobs: Knobs,
-    pub memories: Vec<(Date, Entry)>,
-    /// Ordered by size, then by position.
-    pub summaries: Vec<(Block, Entry)>,
+}
+
+/// A bank at a glance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tally {
+    pub memories: u64,
+    pub summaries: u64,
+    /// When anything was last written, if that is known.
+    pub last: Option<i64>,
 }
 
 pub struct Store {
     db: Connection,
+    origins: Origins,
+}
+
+/// Every origin, as the database numbers them.
+#[derive(Debug, Default)]
+struct Origins {
+    ids: HashMap<Origin, i64>,
+    by_id: HashMap<i64, Origin>,
+}
+
+impl Origins {
+    fn insert(&mut self, id: i64, origin: Origin) {
+        self.ids.insert(origin.clone(), id);
+        self.by_id.insert(id, origin);
+    }
 }
 
 impl Store {
     /// Opens the database at `path`, creating it and its tables when missing.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         let mut db = Connection::open(path)?;
+        db.set_prepared_statement_cache_capacity(64);
         db.pragma_update(None, "journal_mode", "wal")?;
         db.pragma_update(None, "synchronous", "full")?;
         db.pragma_update(None, "foreign_keys", "on")?;
@@ -99,27 +135,41 @@ impl Store {
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
             SCHEMA_VERSION => {}
-            newer => {
+            other => {
                 let why = format!(
-                    "the database has layout {newer}, newer than this mnemosyned's \
-                     {SCHEMA_VERSION}; run a newer mnemosyned"
+                    "the database has layout {other}, and this mnemosyned reads layout \
+                     {SCHEMA_VERSION}; export it with the mnemosyned that wrote it"
                 );
                 let code = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN);
                 return Err(rusqlite::Error::SqliteFailure(code, Some(why)));
             }
         }
         tx.commit()?;
-        Ok(Self { db })
+        let mut origins = Origins::default();
+        db.prepare("SELECT id, node, agent, project, session FROM origins")?
+            .query_map([], |row| {
+                let origin = Origin {
+                    node: row.get(1)?,
+                    agent: row.get(2)?,
+                    project: row.get(3)?,
+                    session: row.get(4)?,
+                };
+                origins.insert(row.get(0)?, origin);
+                Ok(())
+            })?
+            .collect::<rusqlite::Result<()>>()?;
+        Ok(Self { db, origins })
     }
 
     /// Creates the bank with default knobs. Returns false when it already existed.
-    pub fn create(&mut self, bank: &str) -> rusqlite::Result<bool> {
+    pub fn create(&mut self, name: &str, at: i64) -> rusqlite::Result<bool> {
         let knobs = Knobs::default();
         let added = self.db.execute(
-            "INSERT INTO banks (name, wake_lines, entry_bytes, part_bytes, part_lines)
-             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (name) DO NOTHING",
+            "INSERT INTO banks (name, created, wake_lines, entry_bytes, part_bytes, part_lines)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (name) DO NOTHING",
             params![
-                bank,
+                name,
+                at,
                 knobs.wake_lines as i64,
                 knobs.entry_bytes as i64,
                 knobs.part_bytes as i64,
@@ -129,33 +179,38 @@ impl Store {
         Ok(added == 1)
     }
 
-    /// The bank's knobs, or `None` when no bank has that name.
-    pub fn knobs(&self, bank: &str) -> rusqlite::Result<Option<Knobs>> {
+    /// The bank named `name`, if there is one.
+    pub fn bank(&self, name: &str) -> rusqlite::Result<Option<Bank>> {
         self.db
-            .query_row(
-                "SELECT wake_lines, entry_bytes, part_bytes, part_lines FROM banks WHERE name = ?1",
-                [bank],
-                |row| {
-                    Ok(Knobs {
-                        wake_lines: row.get::<_, i64>(0)? as usize,
-                        entry_bytes: row.get::<_, i64>(1)? as usize,
-                        part_bytes: row.get::<_, i64>(2)? as usize,
-                        part_lines: row.get::<_, i64>(3)? as usize,
-                    })
-                },
-            )
+            .prepare_cached(
+                "SELECT id, name, wake_lines, entry_bytes, part_bytes, part_lines
+                 FROM banks WHERE name = ?1",
+            )?
+            .query_row([name], bank)
             .optional()
     }
 
-    pub fn set_knobs(&mut self, bank: &str, knobs: &Knobs) -> rusqlite::Result<()> {
+    /// Every bank, by name.
+    pub fn banks(&self) -> rusqlite::Result<Vec<Bank>> {
+        self.db
+            .prepare_cached(
+                "SELECT id, name, wake_lines, entry_bytes, part_bytes, part_lines
+                 FROM banks ORDER BY name",
+            )?
+            .query_map([], bank)?
+            .collect()
+    }
+
+    pub fn set_knobs(&mut self, bank: &Bank, knobs: &Knobs) -> rusqlite::Result<()> {
         set_knobs(&self.db, bank, knobs)
     }
 
     /// Reads the bank as it is now.
-    pub fn read<'a>(&'a self, bank: &'a str) -> Reader<'a> {
+    pub fn read(&self, bank: &Bank) -> Reader<'_> {
         Reader {
             db: &self.db,
-            bank,
+            origins: &self.origins,
+            bank: bank.id,
             mark: None,
         }
     }
@@ -163,157 +218,168 @@ impl Store {
     /// Reads the bank at `mark`: the memories and summaries written up to it. Every part of one
     /// wake document reads the same rows, however many are written meanwhile. A mark the bank
     /// has not reached is refused.
-    pub fn read_at<'a>(
-        &'a self,
-        bank: &'a str,
-        mark: u64,
-    ) -> Result<Reader<'a>, Error<rusqlite::Error>> {
-        let now = self.read(bank).mark().map_err(Error::Store)?;
+    pub fn read_at(&self, bank: &Bank, mark: u64) -> Result<Reader<'_>, Error<rusqlite::Error>> {
+        let read = self.read(bank);
+        let now = read.mark().map_err(Error::Store)?;
         if mark > now {
             return Err(Refusal::Future { mark, now }.into());
         }
         Ok(Reader {
-            db: &self.db,
-            bank,
             mark: Some(mark as i64),
+            ..read
         })
     }
 
-    /// Appends a memory, or finds the one `request` already wrote. The bool says whether this
-    /// call wrote it.
+    /// Appends `texts` as one memory each, all or none, or finds the ones `request` already
+    /// wrote. Returns the first one's id and how many there are, and whether this call wrote
+    /// them.
     pub fn note(
         &mut self,
-        bank: &str,
+        bank: &Bank,
         date: Date,
-        text: &Entry,
+        texts: &[Entry],
         request: &str,
         stamp: Stamp,
-    ) -> rusqlite::Result<(MemoryId, bool)> {
+    ) -> rusqlite::Result<(MemoryId, u64, bool)> {
+        let origin = self.origin(stamp.origin)?;
         let tx = self.write()?;
-        let existing: Option<i64> = tx
-            .query_row(
-                "SELECT id FROM memories WHERE bank = ?1 AND request = ?2",
-                params![bank, request],
-                |row| row.get(0),
-            )
+        let written = tx
+            .prepare_cached("SELECT first, count FROM requests WHERE bank = ?1 AND request = ?2")?
+            .query_row(params![bank.id, request], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            })
             .optional()?;
-        if let Some(id) = existing {
-            return Ok((MemoryId(id as u64), false));
+        if let Some((first, count)) = written {
+            return Ok((MemoryId(first as u64), count as u64, false));
         }
-        let id = append(&tx, bank, date, text, Some(request), stamp)?;
+        let first = len(&tx, bank.id)?;
+        for (id, text) in (first..).zip(texts) {
+            append(&tx, bank.id, id, &date.to_string(), text, origin, stamp.at)?;
+        }
+        tx.prepare_cached(
+            "INSERT INTO requests (bank, request, first, count) VALUES (?1, ?2, ?3, ?4)",
+        )?
+        .execute(params![bank.id, request, first, texts.len() as i64])?;
         tx.commit()?;
-        Ok((id, true))
+        Ok((MemoryId(first as u64), texts.len() as u64, true))
     }
 
     /// Saves the summary of `block` if [`admit`] accepts it.
     pub fn save(
         &mut self,
-        bank: &str,
+        bank: &Bank,
         block: Block,
         text: &Entry,
         stamp: Stamp,
     ) -> Result<(), Error<rusqlite::Error>> {
+        admit(&self.read(bank), block)?;
+        let origin = self.origin(stamp.origin).map_err(Error::Store)?;
         let tx = self.write().map_err(Error::Store)?;
-        summarize(&tx, bank, block, text, stamp)?;
+        summarize(&tx, bank.id, block, Some(text), origin, stamp.at).map_err(Error::Store)?;
         tx.commit().map_err(Error::Store)
     }
 
-    /// Drops the summary of `block` and every summary that covers or follows it at its size and
-    /// above, so the tree stays whole; the memories stay. Returns how many summaries went.
-    pub fn forget(&mut self, bank: &str, block: Block) -> rusqlite::Result<usize> {
-        let tx = self.write()?;
-        let saved: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM summaries WHERE bank = ?1 AND size = ?2 AND idx = ?3)",
-            params![bank, block.size() as i64, block.index() as i64],
-            |row| row.get(0),
-        )?;
-        if !saved {
+    /// Drops the summary of `block` and those built on it, which are of every block that covers
+    /// it. The memories stay. Returns how many summaries went.
+    pub fn forget(&mut self, bank: &Bank, block: Block, stamp: Stamp) -> rusqlite::Result<usize> {
+        let origin = self.origin(stamp.origin)?;
+        let read = self.read(bank);
+        let len = read.memory_count()?;
+        let mut gone = Vec::new();
+        let mut size = block.size();
+        while size <= len {
+            let covers = Block::new(block.lo() / size * size, size).expect("an aligned block");
+            if read.summary(covers)?.is_some() {
+                gone.push(covers);
+            }
+            size *= 2;
+        }
+        if gone.first() != Some(&block) {
             return Ok(0);
         }
-        let gone = tx.execute(
-            &format!("DELETE FROM summaries WHERE {FORGOTTEN}"),
-            params![bank, block.size() as i64, block.lo() as i64],
-        )?;
+        let tx = self.write()?;
+        for block in &gone {
+            summarize(&tx, bank.id, *block, None, origin, stamp.at)?;
+        }
         tx.commit()?;
-        Ok(gone)
+        Ok(gone.len())
     }
 
-    /// The summaries [`Store::forget`] would drop for `block`, smallest first, then oldest.
-    pub fn forgets(&self, bank: &str, block: Block) -> rusqlite::Result<Vec<Block>> {
-        let mut statement = self.db.prepare(&format!(
-            "SELECT size, idx FROM summaries WHERE {FORGOTTEN} ORDER BY size, idx"
-        ))?;
-        statement
-            .query_map(
-                params![bank, block.size() as i64, block.lo() as i64],
-                |row| summary_block(row.get(0)?, row.get(1)?),
-            )?
-            .collect()
-    }
-
-    /// Every bank's name, in order.
-    pub fn banks(&self) -> rusqlite::Result<Vec<String>> {
-        let mut statement = self.db.prepare("SELECT name FROM banks ORDER BY name")?;
-        statement.query_map([], |row| row.get(0))?.collect()
-    }
-
-    pub fn is_empty(&self, bank: &str) -> rusqlite::Result<bool> {
-        self.db.query_row(
-            "SELECT NOT EXISTS (SELECT 1 FROM memories WHERE bank = ?1)
-                AND NOT EXISTS (SELECT 1 FROM summaries WHERE bank = ?1)",
-            [bank],
-            |row| row.get(0),
-        )
-    }
-
-    /// Loads `contents` into the bank, keeping every id. Memory `i` goes in, then each summary
-    /// of a block that ends with it, smallest first: the order the summaries were written in,
-    /// so `seq` reads as if the bank had been used all along. A summary [`admit`] turns down
-    /// rolls the whole import back.
+    /// Loads `rows` into the bank, which must be empty, keeping every memory's id. The
+    /// summaries go in smallest first, each once [`admit`] accepts it; one it turns down rolls
+    /// the whole import back.
     pub fn import(
         &mut self,
-        bank: &str,
-        contents: &Contents,
-        stamp: Stamp,
+        bank: &Bank,
+        rows: &Rows,
+        knobs: &Knobs,
     ) -> Result<(), Error<rusqlite::Error>> {
-        let tx = self.write().map_err(Error::Store)?;
-        set_knobs(&tx, bank, &contents.knobs).map_err(Error::Store)?;
-        let mut summaries = contents.summaries.iter().collect::<Vec<_>>();
-        summaries.sort_by_key(|(block, _)| (block.end(), block.size()));
-        let mut summaries = summaries.into_iter().peekable();
-        for (id, (date, text)) in contents.memories.iter().enumerate() {
-            append(&tx, bank, *date, text, None, stamp).map_err(Error::Store)?;
-            while let Some((block, text)) = summaries.next_if(|(b, _)| b.end() == id as u64 + 1) {
-                summarize(&tx, bank, *block, text, stamp)?;
-            }
+        let mut origins = HashMap::new();
+        for OriginRow(id, node, agent, project, session) in &rows.origins {
+            let origin = Origin {
+                node: node.clone(),
+                agent: agent.clone(),
+                project: project.clone(),
+                session: session.clone(),
+            };
+            let own = self.origin(&origin).map_err(Error::Store)?;
+            origins.insert(*id, own);
         }
-        if let Some((block, _)) = summaries.next() {
-            let len = contents.memories.len() as u64;
-            return Err(Refusal::Incomplete { block: *block, len }.into());
+        let origin = |id: &i64| -> Result<i64, Error<rusqlite::Error>> {
+            let known = origins.get(id).copied();
+            known.ok_or_else(|| Error::Store(corrupt(format!("no origin {id}"))))
+        };
+        let entry = |text: &str| stored(text).map_err(Error::Store);
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(Error::Store)?;
+        set_knobs(&tx, bank, knobs).map_err(Error::Store)?;
+        for (at, MemoryRow(id, date, written, by, text)) in (0..).zip(&rows.memories) {
+            if *id != at {
+                let why = format!("memory #{id} is out of place at #{at}");
+                return Err(Error::Store(corrupt(why)));
+            }
+            let (id, by) = (at as i64, origin(by)?);
+            append(&tx, bank.id, id, date, &entry(text)?, by, *written).map_err(Error::Store)?;
+        }
+        let mut summaries: Vec<&SummaryRow> = rows.summaries.iter().collect();
+        summaries.sort_by_key(|SummaryRow(lo, size, ..)| (*size, *lo));
+        for SummaryRow(lo, size, written, by, text) in summaries {
+            let Some(text) = text else { continue };
+            let block = Block::new(*lo, *size)
+                .map_err(|error| Error::Store(corrupt(format!("summary {lo}+{size}: {error}"))))?;
+            let read = Reader {
+                db: &tx,
+                origins: &self.origins,
+                bank: bank.id,
+                mark: None,
+            };
+            admit(&read, block)?;
+            let (text, by) = (entry(text)?, origin(by)?);
+            summarize(&tx, bank.id, block, Some(&text), by, *written).map_err(Error::Store)?;
         }
         tx.commit().map_err(Error::Store)
     }
 
-    pub fn export(&self, bank: &str, knobs: Knobs) -> rusqlite::Result<Contents> {
-        let mut memories = Vec::new();
-        self.read(bank).each_memory(|memory| {
-            memories.push((memory.date, memory.text));
-            Ok(())
-        })?;
-        let mut statement = self
-            .db
-            .prepare("SELECT size, idx, text FROM summaries WHERE bank = ?1 ORDER BY size, idx")?;
-        let summaries = statement
-            .query_map([bank], |row| {
-                let block = summary_block(row.get(0)?, row.get(1)?)?;
-                Ok((block, stored(row.get_ref(2)?.as_str()?)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(Contents {
-            knobs,
-            memories,
-            summaries,
-        })
+    /// The database's number for `origin`, which it gets on its first write.
+    fn origin(&mut self, origin: &Origin) -> rusqlite::Result<i64> {
+        if let Some(id) = self.origins.ids.get(origin) {
+            return Ok(*id);
+        }
+        let id = self.db.query_row(
+            "INSERT INTO origins (node, agent, project, session) VALUES (?1, ?2, ?3, ?4)
+             RETURNING id",
+            [
+                &origin.node,
+                &origin.agent,
+                &origin.project,
+                &origin.session,
+            ],
+            |row| row.get(0),
+        )?;
+        self.origins.insert(id, origin.clone());
+        Ok(id)
     }
 
     fn write(&mut self) -> rusqlite::Result<Transaction<'_>> {
@@ -322,12 +388,26 @@ impl Store {
     }
 }
 
-fn set_knobs(db: &Connection, bank: &str, knobs: &Knobs) -> rusqlite::Result<()> {
+fn bank(row: &rusqlite::Row) -> rusqlite::Result<Bank> {
+    let knob = |at| row.get::<_, i64>(at).map(|value| value as usize);
+    Ok(Bank {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        knobs: Knobs {
+            wake_lines: knob(2)?,
+            entry_bytes: knob(3)?,
+            part_bytes: knob(4)?,
+            part_lines: knob(5)?,
+        },
+    })
+}
+
+fn set_knobs(db: &Connection, bank: &Bank, knobs: &Knobs) -> rusqlite::Result<()> {
     db.execute(
         "UPDATE banks SET wake_lines = ?2, entry_bytes = ?3, part_bytes = ?4, part_lines = ?5
-         WHERE name = ?1",
+         WHERE id = ?1",
         params![
-            bank,
+            bank.id,
             knobs.wake_lines as i64,
             knobs.entry_bytes as i64,
             knobs.part_bytes as i64,
@@ -337,191 +417,292 @@ fn set_knobs(db: &Connection, bank: &str, knobs: &Knobs) -> rusqlite::Result<()>
     Ok(())
 }
 
-fn next_seq(db: &Connection, bank: &str) -> rusqlite::Result<i64> {
-    db.query_row(
-        "UPDATE banks SET seq = seq + 1 WHERE name = ?1 RETURNING seq",
-        [bank],
-        |row| row.get(0),
-    )
+/// How many memories the bank holds, which is the next one's id.
+fn len(db: &Connection, bank: i64) -> rusqlite::Result<i64> {
+    db.prepare_cached("SELECT coalesce(max(id) + 1, 0) FROM memories WHERE bank = ?1")?
+        .query_row([bank], |row| row.get(0))
 }
 
-/// Appends a memory. It takes the transaction so the id it picks and the memory it writes
-/// commit together.
+fn next_seq(tx: &Transaction, bank: i64) -> rusqlite::Result<i64> {
+    tx.prepare_cached("UPDATE banks SET seq = seq + 1 WHERE id = ?1 RETURNING seq")?
+        .query_row([bank], |row| row.get(0))
+}
+
 fn append(
     tx: &Transaction,
-    bank: &str,
-    date: Date,
+    bank: i64,
+    id: i64,
+    date: &str,
     text: &Entry,
-    request: Option<&str>,
-    stamp: Stamp,
-) -> rusqlite::Result<MemoryId> {
-    let id = Reader {
-        db: tx,
-        bank,
-        mark: None,
-    }
-    .memory_count()?;
+    origin: i64,
+    at: Option<i64>,
+) -> rusqlite::Result<()> {
     let seq = next_seq(tx, bank)?;
-    tx.execute(
-        "INSERT INTO memories (bank, id, date, text, seq, at, source, request)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            bank,
-            id as i64,
-            date.to_string(),
-            text.as_str(),
-            seq,
-            stamp.at,
-            stamp.source,
-            request
-        ],
-    )?;
-    Ok(MemoryId(id))
+    tx.prepare_cached(
+        "INSERT INTO memories (bank, id, seq, date, at, origin, text)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?
+    .execute(params![bank, id, seq, date, at, origin, text.as_str()])?;
+    Ok(())
 }
 
-/// Saves a summary [`admit`] accepts. It takes the transaction so the check and the write
-/// commit together.
+/// Writes the summary of `block`, or that it has none any more. Blocks before it at its size
+/// that never had one get a row that says so, which keeps every size's rows gapless.
 fn summarize(
     tx: &Transaction,
-    bank: &str,
+    bank: i64,
     block: Block,
-    text: &Entry,
-    stamp: Stamp,
-) -> Result<(), Error<rusqlite::Error>> {
-    let reader = Reader {
-        db: tx,
+    text: Option<&Entry>,
+    origin: i64,
+    at: Option<i64>,
+) -> rusqlite::Result<()> {
+    let (size, index) = (block.size() as i64, block.index() as i64);
+    for passed in written(tx, bank, size, i64::MAX)?..index {
+        put(tx, bank, (size, passed), None, origin, at)?;
+    }
+    put(tx, bank, (size, index), text, origin, at)
+}
+
+fn put(
+    tx: &Transaction,
+    bank: i64,
+    (size, index): (i64, i64),
+    text: Option<&Entry>,
+    origin: i64,
+    at: Option<i64>,
+) -> rusqlite::Result<()> {
+    let seq = next_seq(tx, bank)?;
+    tx.prepare_cached(
+        "INSERT INTO summaries (bank, size, idx, seq, at, origin, text)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (bank, size, idx) DO UPDATE
+         SET seq = excluded.seq, at = excluded.at, origin = excluded.origin, text = excluded.text",
+    )?
+    .execute(params![
         bank,
-        mark: None,
-    };
-    admit(&reader, block)?;
-    let seq = next_seq(tx, bank).map_err(Error::Store)?;
-    tx.execute(
-        "INSERT INTO summaries (bank, size, idx, text, seq, at, source)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![
-            bank,
-            block.size() as i64,
-            block.index() as i64,
-            text.as_str(),
-            seq,
-            stamp.at,
-            stamp.source
-        ],
-    )
-    .map_err(Error::Store)?;
+        size,
+        index,
+        seq,
+        at,
+        origin,
+        text.map(Entry::as_str)
+    ])?;
     Ok(())
+}
+
+/// How many rows the summaries of `size` have up to `mark`.
+fn written(db: &Connection, bank: i64, size: i64, mark: i64) -> rusqlite::Result<i64> {
+    let last = db
+        .prepare_cached(
+            "SELECT idx + 1 FROM summaries
+             WHERE bank = ?1 AND size = ?2 AND seq <= ?3 ORDER BY idx DESC LIMIT 1",
+        )?
+        .query_row(params![bank, size, mark], |row| row.get(0))
+        .optional()?;
+    Ok(last.unwrap_or(0))
 }
 
 /// A read of one bank. With a `mark`, it sees only the memories and summaries whose `seq` is at
 /// most the mark; without one, everything.
 pub struct Reader<'a> {
     db: &'a Connection,
-    bank: &'a str,
+    origins: &'a Origins,
+    bank: i64,
     mark: Option<i64>,
 }
 
+/// One memory as [`Reader::scan`] passes it by.
+pub struct Scanned<'a> {
+    pub id: u64,
+    pub date: &'a str,
+    pub text: &'a str,
+    pub origin: &'a Origin,
+}
+
 impl Reader<'_> {
-    /// Hands every memory to `each`, oldest first, without holding the log.
-    pub fn each_memory(
+    /// Hands every memory from id `from` on to `each`, oldest first, without holding the log.
+    pub fn scan(&self, from: u64, mut each: impl FnMut(Scanned)) -> rusqlite::Result<()> {
+        let mut statement = self.db.prepare_cached(
+            "SELECT id, date, text, origin FROM memories
+             WHERE bank = ?1 AND id >= ?2 ORDER BY id",
+        )?;
+        let from = i64::try_from(from).unwrap_or(i64::MAX);
+        let mut rows = statement.query(params![self.bank, from])?;
+        while let Some(row) = rows.next()? {
+            each(Scanned {
+                id: row.get::<_, i64>(0)? as u64,
+                date: row.get_ref(1)?.as_str()?,
+                text: row.get_ref(2)?.as_str()?,
+                origin: self.known(row.get(3)?)?,
+            });
+        }
+        Ok(())
+    }
+
+    /// The memories from id `from` on that `keep` wants, by who wrote them, and who that was.
+    pub fn since(
         &self,
-        mut each: impl FnMut(Memory) -> rusqlite::Result<()>,
-    ) -> rusqlite::Result<()> {
-        let mut statement = self
+        from: u64,
+        keep: impl Fn(&Origin) -> bool,
+    ) -> rusqlite::Result<Vec<(Origin, Memory)>> {
+        let mut statement = self.db.prepare_cached(
+            "SELECT id, date, text, origin FROM memories
+             WHERE bank = ?1 AND id >= ?2 ORDER BY id",
+        )?;
+        let from = i64::try_from(from).unwrap_or(i64::MAX);
+        let mut rows = statement.query(params![self.bank, from])?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next()? {
+            let origin = self.known(row.get(3)?)?;
+            if keep(origin) {
+                found.push((origin.clone(), memory(row)?));
+            }
+        }
+        Ok(found)
+    }
+
+    /// The newest `limit` memories whose origin `keep` wants, oldest first.
+    pub fn newest(
+        &self,
+        limit: usize,
+        keep: impl Fn(&Origin) -> bool,
+    ) -> rusqlite::Result<Vec<Memory>> {
+        let mut statement = self.db.prepare_cached(
+            "SELECT id, date, text FROM memories
+             WHERE bank = ?1 AND origin = ?2 AND seq <= ?3 ORDER BY id DESC LIMIT ?4",
+        )?;
+        let mut found = Vec::new();
+        for (id, origin) in &self.origins.by_id {
+            if keep(origin) {
+                let of = params![self.bank, id, self.limit(), limit as i64];
+                for row in statement.query_map(of, memory)? {
+                    found.push(row?);
+                }
+            }
+        }
+        found.sort_by_key(|memory: &Memory| memory.id);
+        found.drain(..found.len().saturating_sub(limit));
+        Ok(found)
+    }
+
+    /// Who wrote a memory and when, if there is such a memory.
+    pub fn written(&self, id: MemoryId) -> rusqlite::Result<Option<(Origin, Option<i64>)>> {
+        let row = self
             .db
-            .prepare("SELECT id, date, text FROM memories WHERE bank = ?1 ORDER BY id")?;
-        let mut rows = statement.query([self.bank])?;
-        while let Some(row) = rows.next()? {
-            each(memory(
-                row.get(0)?,
-                row.get_ref(1)?.as_str()?,
-                row.get_ref(2)?.as_str()?,
-            )?)?;
-        }
-        Ok(())
+            .prepare_cached("SELECT origin, at FROM memories WHERE bank = ?1 AND id = ?2")?
+            .query_row(params![self.bank, id.0 as i64], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?;
+        row.map(|(origin, at)| Ok((self.known(origin)?.clone(), at)))
+            .transpose()
     }
 
-    /// Hands every memory and who wrote it to `each`, newest first: every one, or only those
-    /// `source` wrote.
-    pub fn each_written(
-        &self,
-        source: Option<&str>,
-        mut each: impl FnMut(Memory, Written) -> rusqlite::Result<()>,
-    ) -> rusqlite::Result<()> {
-        let mut statement = self.db.prepare(
-            "SELECT id, date, text, at, source FROM memories
-             WHERE bank = ?1 AND seq <= ?2 AND (?3 IS NULL OR source = ?3) ORDER BY id DESC",
-        )?;
-        let mut rows = statement.query(params![self.bank, self.seq_limit(), source])?;
-        while let Some(row) = rows.next()? {
-            let memory = memory(
-                row.get(0)?,
-                row.get_ref(1)?.as_str()?,
-                row.get_ref(2)?.as_str()?,
-            )?;
-            each(memory, written(row, 3)?)?;
-        }
-        Ok(())
+    pub fn tally(&self) -> rusqlite::Result<Tally> {
+        let summaries: i64 = self
+            .db
+            .prepare_cached("SELECT count(*) FROM summaries WHERE bank = ?1 AND text IS NOT NULL")?
+            .query_row([self.bank], |row| row.get(0))?;
+        let last = self
+            .db
+            .prepare_cached(
+                "SELECT max(at) FROM (
+                     SELECT at FROM (SELECT at FROM memories WHERE bank = ?1
+                                     ORDER BY seq DESC LIMIT 1)
+                     UNION ALL
+                     SELECT at FROM (SELECT at FROM summaries WHERE bank = ?1
+                                     ORDER BY seq DESC LIMIT 1))",
+            )?
+            .query_row([self.bank], |row| row.get(0))?;
+        Ok(Tally {
+            memories: self.memory_count()?,
+            summaries: summaries as u64,
+            last,
+        })
     }
 
-    /// Who wrote each memory, by how many memories each one wrote, most first.
-    pub fn sources(&self) -> rusqlite::Result<Vec<(String, u64)>> {
-        let mut statement = self.db.prepare(
-            "SELECT source, count(*) FROM memories WHERE bank = ?1 AND seq <= ?2
-             GROUP BY source ORDER BY count(*) DESC, source",
-        )?;
-        statement
-            .query_map(params![self.bank, self.seq_limit()], |row| {
-                Ok((row.get(0)?, row.get::<_, i64>(1)? as u64))
+    /// Everything written after the mark `after`, in a bank as [`Bank`] describes it. After 0
+    /// that is the whole bank, forgotten summaries left out.
+    pub fn rows(&self, bank: &Bank, after: u64) -> rusqlite::Result<Rows> {
+        let since = params![self.bank, i64::try_from(after).unwrap_or(i64::MAX)];
+        let memories: Vec<MemoryRow> = self
+            .db
+            .prepare_cached(
+                "SELECT id, date, at, origin, text FROM memories
+                 WHERE bank = ?1 AND seq > ?2 ORDER BY id",
+            )?
+            .query_map(since, |row| {
+                Ok(MemoryRow(
+                    row.get::<_, i64>(0)? as u64,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
             })?
-            .collect()
-    }
-
-    /// Who wrote the memory or the summary of `span`, and when, if it is written.
-    pub fn written(&self, span: Span) -> rusqlite::Result<Option<Written>> {
-        let found = match span {
-            Span::Memory(id) => self.db.query_row(
-                "SELECT at, source FROM memories WHERE bank = ?1 AND id = ?2 AND seq <= ?3",
-                params![self.bank, id.0 as i64, self.seq_limit()],
-                |row| written(row, 0),
-            ),
-            Span::Block(block) => self.db.query_row(
-                "SELECT at, source FROM summaries
-                 WHERE bank = ?1 AND size = ?2 AND idx = ?3 AND seq <= ?4",
-                params![
-                    self.bank,
-                    block.size() as i64,
-                    block.index() as i64,
-                    self.seq_limit()
-                ],
-                |row| written(row, 0),
-            ),
-        };
-        found.optional()
-    }
-
-    /// The memory or summary written last, by whom and when.
-    pub fn last_written(&self) -> rusqlite::Result<Option<Written>> {
-        self.db
-            .query_row(
-                "SELECT at, source FROM (
-                     SELECT at, source, seq FROM memories WHERE bank = ?1
-                     UNION ALL SELECT at, source, seq FROM summaries WHERE bank = ?1
-                 ) WHERE seq <= ?2 ORDER BY seq DESC LIMIT 1",
-                params![self.bank, self.seq_limit()],
-                |row| written(row, 0),
+            .collect::<rusqlite::Result<_>>()?;
+        let summaries: Vec<SummaryRow> = self
+            .db
+            .prepare_cached(
+                "SELECT idx * size, size, at, origin, text FROM summaries
+                 WHERE bank = ?1 AND seq > ?2 AND (?2 > 0 OR text IS NOT NULL)
+                 ORDER BY size, idx",
+            )?
+            .query_map(since, |row| {
+                Ok(SummaryRow(
+                    row.get::<_, i64>(0)? as u64,
+                    row.get::<_, i64>(1)? as u64,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut writers: Vec<i64> = memories
+            .iter()
+            .map(|MemoryRow(_, _, _, origin, _)| *origin)
+            .chain(
+                summaries
+                    .iter()
+                    .map(|SummaryRow(_, _, _, origin, _)| *origin),
             )
-            .optional()
+            .collect();
+        writers.sort_unstable();
+        writers.dedup();
+        let origins = writers
+            .into_iter()
+            .map(|id| {
+                let origin = self.known(id)?.clone();
+                Ok(OriginRow(
+                    id,
+                    origin.node,
+                    origin.agent,
+                    origin.project,
+                    origin.session,
+                ))
+            })
+            .collect::<rusqlite::Result<_>>()?;
+        let epoch = self
+            .db
+            .prepare_cached("SELECT created FROM banks WHERE id = ?1")?
+            .query_row([self.bank], |row| row.get(0))?;
+        Ok(Rows {
+            bank: bank.name.clone(),
+            epoch,
+            mark: self.mark()?,
+            knobs: bank.knobs,
+            origins,
+            memories,
+            summaries,
+        })
     }
 
-    pub fn summary_count(&self) -> rusqlite::Result<u64> {
-        self.db.query_row(
-            "SELECT count(*) FROM summaries WHERE bank = ?1 AND seq <= ?2",
-            params![self.bank, self.seq_limit()],
-            |row| Ok(row.get::<_, i64>(0)? as u64),
-        )
+    fn known(&self, origin: i64) -> rusqlite::Result<&Origin> {
+        let known = self.origins.by_id.get(&origin);
+        known.ok_or_else(|| corrupt(format!("no origin {origin}")))
     }
 
-    fn seq_limit(&self) -> i64 {
+    fn limit(&self) -> i64 {
         self.mark.unwrap_or(i64::MAX)
     }
 }
@@ -532,90 +713,75 @@ impl Snapshot for Reader<'_> {
     fn mark(&self) -> rusqlite::Result<u64> {
         match self.mark {
             Some(mark) => Ok(mark as u64),
-            None => self.db.query_row(
-                "SELECT seq FROM banks WHERE name = ?1",
-                [self.bank],
-                |row| Ok(row.get::<_, i64>(0)? as u64),
-            ),
+            None => self
+                .db
+                .prepare_cached("SELECT seq FROM banks WHERE id = ?1")?
+                .query_row([self.bank], |row| Ok(row.get::<_, i64>(0)? as u64)),
         }
     }
 
-    /// The memories within a mark are always the first ones, so counting them gives the next id.
+    /// The memories within a mark are always the first ones, so the last one gives the count.
     fn memory_count(&self) -> rusqlite::Result<u64> {
-        let count: i64 = match self.mark {
-            None => self.db.query_row(
-                "SELECT coalesce(max(id) + 1, 0) FROM memories WHERE bank = ?1",
-                [self.bank],
-                |row| row.get(0),
-            )?,
-            Some(mark) => self.db.query_row(
-                "SELECT count(*) FROM memories WHERE bank = ?1 AND seq <= ?2",
-                params![self.bank, mark],
-                |row| row.get(0),
-            )?,
-        };
-        Ok(count as u64)
+        let last = self
+            .db
+            .prepare_cached(
+                "SELECT id + 1 FROM memories WHERE bank = ?1 AND seq <= ?2
+                 ORDER BY seq DESC LIMIT 1",
+            )?
+            .query_row(params![self.bank, self.limit()], |row| row.get::<_, i64>(0))
+            .optional()?;
+        Ok(last.unwrap_or(0) as u64)
     }
 
     fn memory(&self, id: MemoryId) -> rusqlite::Result<Memory> {
-        self.db.query_row(
-            "SELECT date, text FROM memories WHERE bank = ?1 AND id = ?2",
-            params![self.bank, id.0 as i64],
-            |row| {
-                memory(
-                    id.0 as i64,
-                    row.get_ref(0)?.as_str()?,
-                    row.get_ref(1)?.as_str()?,
-                )
-            },
-        )
+        self.db
+            .prepare_cached("SELECT id, date, text FROM memories WHERE bank = ?1 AND id = ?2")?
+            .query_row(params![self.bank, id.0 as i64], memory)
     }
 
     fn summary(&self, block: Block) -> rusqlite::Result<Option<Entry>> {
-        self.db
-            .query_row(
+        let (size, index) = (block.size() as i64, block.index() as i64);
+        let text = self
+            .db
+            .prepare_cached(
                 "SELECT text FROM summaries
                  WHERE bank = ?1 AND size = ?2 AND idx = ?3 AND seq <= ?4",
-                params![
-                    self.bank,
-                    block.size() as i64,
-                    block.index() as i64,
-                    self.seq_limit()
-                ],
-                |row| stored(row.get_ref(0)?.as_str()?),
-            )
-            .optional()
+            )?
+            .query_row(params![self.bank, size, index, self.limit()], |row| {
+                row.get_ref(0)?.as_str_or_null()?.map(stored).transpose()
+            })
+            .optional()?;
+        Ok(text.flatten())
     }
 
-    fn level_len(&self, size: u64) -> rusqlite::Result<u64> {
-        self.db.query_row(
-            "SELECT count(*) FROM summaries WHERE bank = ?1 AND size = ?2 AND seq <= ?3",
-            params![self.bank, size as i64, self.seq_limit()],
-            |row| Ok(row.get::<_, i64>(0)? as u64),
-        )
+    fn level(&self, size: u64) -> rusqlite::Result<Level> {
+        let written = written(self.db, self.bank, size as i64, self.limit())?;
+        let missing = self
+            .db
+            .prepare_cached(
+                "SELECT idx FROM summaries
+                 WHERE bank = ?1 AND size = ?2 AND text IS NULL AND idx < ?3 ORDER BY idx",
+            )?
+            .query_map(params![self.bank, size as i64, written], |row| {
+                Ok(row.get::<_, i64>(0)? as u64)
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Level {
+            written: written as u64,
+            missing,
+        })
     }
 }
 
-fn memory(id: i64, date: &str, text: &str) -> rusqlite::Result<Memory> {
+/// A memory from a row that starts with its id, date and text.
+fn memory(row: &rusqlite::Row) -> rusqlite::Result<Memory> {
+    let id = MemoryId(row.get::<_, i64>(0)? as u64);
+    let date = row.get_ref(1)?.as_str()?.parse();
     Ok(Memory {
-        id: MemoryId(id as u64),
-        date: date
-            .parse()
-            .map_err(|error| corrupt(format!("memory #{id}: {error}")))?,
-        text: stored(text)?,
+        id,
+        date: date.map_err(|error| corrupt(format!("memory #{id}: {error}")))?,
+        text: stored(row.get_ref(2)?.as_str()?)?,
     })
-}
-
-fn written(row: &rusqlite::Row, at: usize) -> rusqlite::Result<Written> {
-    Ok(Written {
-        at: row.get(at)?,
-        source: row.get(at + 1)?,
-    })
-}
-
-fn summary_block(size: i64, index: i64) -> rusqlite::Result<Block> {
-    Block::new(index as u64 * size as u64, size as u64)
-        .map_err(|error| corrupt(format!("summary {size}/{index}: {error}")))
 }
 
 fn stored(text: &str) -> rusqlite::Result<Entry> {

@@ -1,8 +1,9 @@
 //! The tree arithmetic against fixtures computed by OptMem itself; see golden/generate.py.
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 
-use mnemosyne::core::{Block, MemoryId, Span, cover, paginate, pending, pending_count};
+use mnemosyne::core::{Block, Gaps, Level, MemoryId, Span, cover, paginate};
 
 fn numbers<T: std::str::FromStr>(list: &str, separator: char) -> Vec<T> {
     if list == "-" {
@@ -54,20 +55,22 @@ fn pending_matches_optmem() {
                 (size.parse().unwrap(), len.parse().unwrap())
             })
             .collect();
-        let level_len = |size| levels.get(&size).copied().unwrap_or(0);
+        let level = |size| {
+            Ok::<_, Infallible>(Level {
+                written: levels.get(&size).copied().unwrap_or(0),
+                missing: Vec::new(),
+            })
+        };
+        let gaps = Gaps::new(t, level).unwrap();
         let expected: Vec<Block> = blocks
             .split_whitespace()
             .map(|id| id.parse().unwrap())
             .collect();
 
-        let actual: Vec<Block> = pending(t, level_len).collect();
+        let actual: Vec<Block> = gaps.pending().collect();
         assert_eq!(actual, expected, "pending at {state}");
         let count: u64 = count.trim().parse().unwrap();
-        assert_eq!(
-            pending_count(t, level_len),
-            count,
-            "pending_count at {state}"
-        );
+        assert_eq!(gaps.count(), count, "how many wait at {state}");
     }
 }
 

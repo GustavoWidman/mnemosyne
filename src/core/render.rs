@@ -1,15 +1,17 @@
 use std::fmt::Write;
 
 use super::refusal::plural;
-use super::snapshot::waiting;
 use super::{
-    Block, Command, Entry, Error, Knobs, Memory, MemoryId, Refusal, Snapshot, Span, Voice, cover,
-    paginate,
+    Block, Command, Entry, Error, Gaps, Knobs, Memory, MemoryId, Newest, Origin, Range, Refusal,
+    Snapshot, Span, Voice, cover, paginate, split,
 };
 
 /// The largest block whose compression prompt lists its memories. A larger block lists the
 /// lines of its two halves.
 const LARGEST_BLOCK_FROM_MEMORIES: u64 = 16;
+
+/// Into how many lines a zoom opens a range, at most.
+const ZOOM_LINES: usize = 16;
 
 /// Which of the wake document to print.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +20,18 @@ pub enum Part {
     Number(usize),
     /// Every part, in one reply.
     All,
+    /// The whole document in one reply of about this many bytes, coarser where it has to be.
+    Fit(usize),
+}
+
+/// What comes with the end of the wake document.
+#[derive(Clone, Debug, Default)]
+pub struct Ending {
+    /// The reader's project and its newest memories, oldest first. The reply prints those the
+    /// document folds into summaries.
+    pub project: Option<(String, Vec<Memory>)>,
+    /// The next compression.
+    pub prompt: Option<String>,
 }
 
 /// One line of the tree as a reply shows it.
@@ -25,26 +39,18 @@ pub enum Part {
 pub enum Line {
     Memory(Memory),
     Summary(Block, Entry),
-    /// A block with no summary yet. Only opening a block shows one: wake prints such a block as
-    /// its halves.
+    /// A block with no summary yet. Only zoom shows one: wake prints such a block as its halves.
     Bare(Block),
 }
 
 impl Line {
-    pub fn span(&self) -> Span {
-        match self {
-            Self::Memory(memory) => Span::Memory(memory.id),
-            Self::Summary(block, _) | Self::Bare(block) => Span::Block(*block),
-        }
-    }
-
-    pub fn render(&self, voice: &Voice) -> String {
+    fn render(&self, voice: &Voice) -> String {
         match self {
             Self::Memory(memory) => memory.to_string(),
             Self::Summary(block, text) => format!("#{block} {text}"),
             Self::Bare(block) => format!(
                 "#{block} has no summary yet. Open it: {}",
-                voice.say(Command::Zoom(*block))
+                voice.say(Command::Zoom((*block).into()))
             ),
         }
     }
@@ -63,13 +69,12 @@ impl<S: Snapshot> View<'_, S> {
     /// the parts in one reply, with no line between them.
     ///
     /// A block with no summary yet prints as its two halves, recursively, so wake always
-    /// answers. After the last part comes the compression prompt `next` returns, if any. It is
-    /// called only for the last part, so a store can render it from the current memory and
-    /// hand out work only to a reader who finished.
+    /// answers. `ending` is called only for a reply that ends the document, so a store can hand
+    /// out work only to a reader who finished.
     pub fn wake(
         &self,
         part: Part,
-        next: impl FnOnce() -> Result<Option<String>, S::Error>,
+        ending: impl FnOnce() -> Result<Ending, S::Error>,
     ) -> Result<String, Error<S::Error>> {
         let len = self.snapshot.memory_count().map_err(Error::Store)?;
         if len == 0 {
@@ -83,97 +88,149 @@ impl<S: Snapshot> View<'_, S> {
                 self.voice.say(Command::Note)
             ));
         }
-        let lines = self.render(&self.lines().map_err(Error::Store)?);
-        let mut out = String::new();
-        let part = match part {
+        let number = match part {
+            Part::Number(number) => number,
             Part::All => {
-                for line in &lines {
-                    writeln!(out, "{line}").unwrap();
-                }
-                return self.end(out, next);
+                let lines = self.lines(self.knobs.wake_lines).map_err(Error::Store)?;
+                let ending = ending().map_err(Error::Store)?;
+                return Ok(self.end(String::new(), &lines, &lines, ending));
             }
-            Part::Number(part) => part,
+            Part::Fit(bytes) => {
+                let ending = ending().map_err(Error::Store)?;
+                let spare =
+                    bytes.saturating_sub(self.end(String::new(), &[], &[], ending.clone()).len());
+                let lines = self.fit(spare).map_err(Error::Store)?;
+                return Ok(self.end(String::new(), &lines, &lines, ending));
+            }
         };
-        let parts = paginate(&lines, self.knobs.part_bytes, self.knobs.part_lines);
+        let lines = self.lines(self.knobs.wake_lines).map_err(Error::Store)?;
+        let texts = self.render(&lines);
+        let parts = paginate(&texts, self.knobs.part_bytes, self.knobs.part_lines);
         let count = parts.len();
-        let page = part
+        let page = number
             .checked_sub(1)
             .and_then(|i| parts.get(i))
-            .ok_or(Refusal::NoPart { part, parts: count })?;
+            .ok_or(Refusal::NoPart {
+                part: number,
+                parts: count,
+            })?;
 
+        let mut out = String::new();
         if count > 1 {
             let memories = plural(len, "memory", "memories");
             writeln!(
                 out,
-                "Memory as of {memories}, part {part} of {count}, oldest first."
+                "Memory as of {memories}, part {number} of {count}, oldest first."
             )
             .unwrap();
+        }
+        if number == count {
+            let ending = ending().map_err(Error::Store)?;
+            let page = &lines[lines.len() - page.len()..];
+            return Ok(self.end(out, page, &lines, ending));
         }
         for line in *page {
             writeln!(out, "{line}").unwrap();
         }
-        if part == count {
-            return self.end(out, next);
-        }
         let mark = self.snapshot.mark().map_err(Error::Store)?;
-        let next_part = Command::WakePart {
-            part: part + 1,
+        let next = Command::WakePart {
+            part: number + 1,
             mark,
         };
         write!(
             out,
-            "Part {part} of {count} ends here. Read on: {}",
-            self.voice.say(next_part)
+            "Part {number} of {count} ends here. Read on: {}",
+            self.voice.say(next)
         )
         .unwrap();
         Ok(out)
     }
 
-    fn end(
-        &self,
-        mut out: String,
-        next: impl FnOnce() -> Result<Option<String>, S::Error>,
-    ) -> Result<String, Error<S::Error>> {
+    /// The last `page` of a document of `lines`, and what ends it.
+    fn end(&self, mut out: String, page: &[Line], lines: &[Line], ending: Ending) -> String {
+        for line in page {
+            writeln!(out, "{}", line.render(self.voice)).unwrap();
+        }
+        if let Some((project, memories)) = ending.project {
+            let folded: Vec<&Memory> = memories
+                .iter()
+                .filter(|memory| {
+                    let whole = |line: &Line| matches!(line, Line::Memory(m) if m.id == memory.id);
+                    !lines.iter().any(whole)
+                })
+                .collect();
+            if !folded.is_empty() {
+                writeln!(
+                    out,
+                    "\nThe latest in {project} that the summaries above fold:"
+                )
+                .unwrap();
+                for memory in folded {
+                    writeln!(out, "{memory}").unwrap();
+                }
+            }
+        }
         out.push_str("End of memory.");
-        if let Some(prompt) = next().map_err(Error::Store)? {
+        if let Some(prompt) = ending.prompt {
             write!(out, "\n\n{prompt}").unwrap();
         }
-        Ok(out)
+        out
     }
 
-    /// The lines of the wake document at the snapshot's mark, oldest first: the spans [`cover`]
-    /// picks, each block with no summary printed as its halves.
-    pub fn lines(&self) -> Result<Vec<Line>, S::Error> {
+    /// The wake document in about `budget` lines, oldest first: the spans [`cover`] picks, each
+    /// block with no summary printed as its halves.
+    fn lines(&self, budget: usize) -> Result<Vec<Line>, S::Error> {
         let len = self.snapshot.memory_count()?;
         let mut lines = Vec::new();
-        for span in cover(len, self.knobs.wake_lines) {
+        for span in cover(len, budget) {
             self.expand(span, &mut lines)?;
         }
         Ok(lines)
     }
 
-    /// `block`'s two halves, each a summary, a single memory or a bare block. Halves past the
-    /// last memory are left out.
-    pub fn halves(&self, block: Block) -> Result<Vec<Line>, Error<S::Error>> {
-        let len = self.snapshot.memory_count().map_err(Error::Store)?;
-        if block.lo() >= len {
-            return Err(Refusal::Outside { block, len }.into());
+    /// The most detailed document that prints in `bytes`, up to the usual number of lines.
+    fn fit(&self, bytes: usize) -> Result<Vec<Line>, S::Error> {
+        let size = |lines: &[Line]| -> usize {
+            let sizes = lines.iter().map(|line| line.render(self.voice).len() + 1);
+            sizes.sum()
+        };
+        let (mut low, mut high) = (1, self.knobs.wake_lines);
+        while low < high {
+            let budget = (low + high).div_ceil(2);
+            if size(&self.lines(budget)?) <= bytes {
+                low = budget;
+            } else {
+                high = budget - 1;
+            }
         }
-        block
-            .halves()
+        self.lines(low)
+    }
+
+    /// `range` opened into at most [`ZOOM_LINES`] pieces of even size: memories, summaries, or
+    /// lines saying a block has no summary yet. One memory opens as the block of
+    /// [`ZOOM_LINES`] around it. What lies past the last memory is left out.
+    pub fn zoom(&self, range: Range) -> Result<String, Error<S::Error>> {
+        let len = self.snapshot.memory_count().map_err(Error::Store)?;
+        if range.lo() >= len {
+            return Err(Refusal::Outside { range, len }.into());
+        }
+        let around = ZOOM_LINES as u64;
+        let (lo, end) = match range.single() {
+            Some(MemoryId(id)) => (id / around * around, (id / around + 1) * around),
+            None => (range.lo(), range.end()),
+        };
+        let lines = split(lo, end.min(len), ZOOM_LINES)
             .into_iter()
-            .filter(|half| half.lo() < len)
-            .map(|half| {
-                Ok(match half {
-                    Span::Memory(id) => Line::Memory(self.snapshot.memory(id)?),
-                    Span::Block(half) => match self.snapshot.summary(half)? {
-                        Some(text) => Line::Summary(half, text),
-                        None => Line::Bare(half),
-                    },
-                })
+            .map(|span| match span {
+                Span::Memory(id) => self.snapshot.memory(id).map(Line::Memory),
+                Span::Block(block) => Ok(match self.snapshot.summary(block)? {
+                    Some(text) => Line::Summary(block, text),
+                    None => Line::Bare(block),
+                }),
             })
-            .collect::<Result<_, _>>()
-            .map_err(Error::Store)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Error::Store)?;
+        Ok(self.render(&lines).join("\n"))
     }
 
     /// The prompt that asks the reader to compress `block` into one summary.
@@ -196,7 +253,7 @@ impl<S: Snapshot> View<'_, S> {
         for line in self.render(&lines) {
             writeln!(out, "  {line}").unwrap();
         }
-        let others = waiting(self.snapshot)?.saturating_sub(1);
+        let others = Gaps::read(self.snapshot)?.count().saturating_sub(1);
         if others > 0 {
             let wait = plural(others, "compression waits", "compressions wait");
             write!(out, "\n{wait} after this one.").unwrap();
@@ -213,9 +270,24 @@ impl<S: Snapshot> View<'_, S> {
         }
     }
 
-    /// The reply to a saved memory, followed by the compression prompt for `next`, if given.
-    pub fn noted(&self, id: MemoryId, next: Option<Block>) -> Result<String, S::Error> {
-        let mut out = format!("Saved as #{id}.");
+    /// The reply to `count` saved memories from `first` on, followed by the `news` others wrote
+    /// meanwhile and the compression prompt for `next`, where there are any.
+    pub fn noted(
+        &self,
+        first: MemoryId,
+        count: u64,
+        news: Option<String>,
+        next: Option<Block>,
+    ) -> Result<String, S::Error> {
+        let last = first.0 + count - 1;
+        let mut out = match count {
+            1 => format!("Saved as #{first}."),
+            2 => format!("Saved as #{first} and #{last}."),
+            _ => format!("Saved as #{first} to #{last}."),
+        };
+        if let Some(news) = news {
+            write!(out, "\n\n{news}").unwrap();
+        }
         if let Some(block) = next {
             write!(out, "\n\n{}", self.compression(block)?).unwrap();
         }
@@ -228,12 +300,6 @@ impl<S: Snapshot> View<'_, S> {
             "Saved the summary of #{block}.\n\n{}",
             self.nap(next)?
         ))
-    }
-
-    /// `block` opened into its two halves: each a summary, a single memory, or a line saying it
-    /// has no summary yet. Halves past the last memory are left out.
-    pub fn zoom(&self, block: Block) -> Result<String, Error<S::Error>> {
-        Ok(self.render(&self.halves(block)?).join("\n"))
     }
 
     fn render(&self, lines: &[Line]) -> Vec<String> {
@@ -254,4 +320,27 @@ impl<S: Snapshot> View<'_, S> {
         }
         Ok(())
     }
+}
+
+/// Memories and who wrote them, oldest first, under a line per writer: the newest that fit
+/// `knobs`' part.
+pub fn attributed(memories: &[(Origin, Memory)], knobs: &Knobs) -> (String, usize) {
+    let mut newest = Newest::new(knobs.part_lines, knobs.part_bytes);
+    for (_, memory) in memories {
+        newest.push(memory.to_string());
+    }
+    let shown = newest.len();
+    let mut out = String::new();
+    let mut writer = None;
+    for ((origin, _), line) in memories[memories.len() - shown..]
+        .iter()
+        .zip(newest.lines())
+    {
+        if writer != Some(origin) {
+            writeln!(out, "{origin}:").unwrap();
+            writer = Some(origin);
+        }
+        writeln!(out, "{line}").unwrap();
+    }
+    (out, shown)
 }

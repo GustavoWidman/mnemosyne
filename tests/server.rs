@@ -3,11 +3,9 @@ mod common;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use common::{Server, ok, prompted};
+use common::{Server, new_note, note, ok, prompted};
+use mnemosyne::api::WakeQuery;
 use mnemosyne::client::Client;
-use uuid::Uuid;
-
-const DAY: &str = "2026-12-01";
 
 fn saved_id(reply: &str) -> u64 {
     let id = reply
@@ -17,19 +15,28 @@ fn saved_id(reply: &str) -> u64 {
     id.parse().unwrap()
 }
 
-fn note(client: &Client, text: &str) -> String {
-    ok(client.note(text, DAY, Uuid::now_v7()).unwrap())
-}
-
 fn compress_all(client: &Client) {
     while let Some(block) = prompted(&ok(client.next_nap().unwrap())) {
         ok(client.nap(&block, &format!("summary of {block}")).unwrap());
     }
 }
 
+fn at(part: usize, mark: u64) -> WakeQuery {
+    WakeQuery {
+        part: Some(part),
+        mark: Some(mark),
+        ..WakeQuery::default()
+    }
+}
+
 /// One part of a wake, up to `End of memory.`: at `mark`, or as the memory is now.
 fn wake(client: &Client, part: usize, mark: Option<u64>) -> String {
-    let text = ok(client.wake(Some(part), mark).unwrap());
+    let query = WakeQuery {
+        part: Some(part),
+        mark,
+        ..WakeQuery::default()
+    };
+    let text = ok(client.wake(&query).unwrap());
     const END: &str = "End of memory.";
     match text.find(END) {
         Some(end) => text[..end + END.len()].to_owned(),
@@ -72,9 +79,9 @@ fn parallel_notes_get_dense_ids_and_a_retry_writes_nothing() {
                 (0..125)
                     .map(|n| {
                         let text = format!("agent {agent} note {n}");
-                        let request = Uuid::now_v7();
-                        let first = client.note(&text, DAY, request).unwrap();
-                        let retry = client.note(&text, DAY, request).unwrap();
+                        let note = new_note(&text);
+                        let first = client.note(&note).unwrap();
+                        let retry = client.note(&note).unwrap();
                         let id = saved_id(&ok(first));
                         assert_eq!(saved_id(&ok(retry)), id, "the retry of {text}");
                         (id, text)
@@ -95,7 +102,7 @@ fn parallel_notes_get_dense_ids_and_a_retry_writes_nothing() {
         (0..1000).collect::<Vec<u64>>()
     );
     let dump = server.client("shared").export().unwrap().unwrap();
-    let stored: Vec<&str> = dump.memories.iter().map(|m| m.text.as_str()).collect();
+    let stored: Vec<&str> = dump.memories.iter().map(|m| m.4.as_str()).collect();
     let replied: Vec<&str> = texts.values().map(String::as_str).collect();
     assert_eq!(stored, replied, "memory #i holds the text its reply named");
 }
@@ -118,8 +125,8 @@ fn a_compression_goes_to_one_agent_until_its_lease_runs_out() {
 
     let late = b.nap("0-1", "summary by b").unwrap();
     assert_eq!(late.status, 400, "{}", late.body);
-    let zoom = ok(a.zoom("0-3").unwrap());
-    assert_eq!(zoom.lines().next(), Some("#0-1 summary by a"));
+    let dump = a.export().unwrap().unwrap();
+    assert_eq!(dump.summaries[0].4.as_deref(), Some("summary by a"));
 }
 
 #[test]
@@ -192,13 +199,13 @@ fn a_wake_at_a_mark_the_memory_has_not_reached_says_to_start_over() {
         note(&client, &format!("memory {n}"));
     }
 
-    let refused = client.wake(Some(2), Some(4)).unwrap();
+    let refused = client.wake(&at(2, 4)).unwrap();
     assert_eq!(refused.status, 400, "{}", refused.body);
     assert_eq!(
         refused.body,
         "The memory is at mark 3, so it has no document at mark 4. Start over: mnem wake"
     );
-    let at_now = ok(client.wake(Some(1), Some(3)).unwrap());
+    let at_now = ok(client.wake(&at(1, 3)).unwrap());
     assert_eq!(memory_lines(&at_now).len(), 3);
 }
 
@@ -207,10 +214,10 @@ fn a_missing_bank_refuses_and_stays_missing_until_init() {
     let server = Server::start(Duration::ZERO);
     let client = server.client("typo");
 
-    let refused = client.note("hello", DAY, Uuid::now_v7()).unwrap();
+    let refused = client.note(&new_note("hello")).unwrap();
     assert_eq!(refused.status, 404);
     assert!(refused.body.ends_with("mnem init"), "{}", refused.body);
-    assert_eq!(client.wake(None, None).unwrap().status, 404);
+    assert_eq!(client.wake(&WakeQuery::default()).unwrap().status, 404);
 
     assert_eq!(client.init().unwrap().status, 201);
     assert_eq!(
@@ -227,12 +234,12 @@ fn an_entry_over_the_byte_limit_refuses_with_the_limit() {
     let client = server.client("bank");
     ok(client.init().unwrap());
 
-    let refused = client.note(&"x".repeat(281), DAY, Uuid::now_v7()).unwrap();
+    let refused = client.note(&new_note(&"x".repeat(281))).unwrap();
     assert_eq!(refused.status, 400);
     assert!(refused.body.contains("280"), "{}", refused.body);
 
     ok(client.config(&["entry_bytes=100".to_owned()]).unwrap());
-    let refused = client.note(&"x".repeat(101), DAY, Uuid::now_v7()).unwrap();
+    let refused = client.note(&new_note(&"x".repeat(101))).unwrap();
     assert_eq!(refused.status, 400);
     assert!(refused.body.contains("100"), "{}", refused.body);
 
@@ -251,11 +258,11 @@ fn a_lower_byte_limit_leaves_saved_text_readable() {
     ok(client.nap("0-1", &"y".repeat(200)).unwrap());
 
     ok(client.config(&["entry_bytes=100".to_owned()]).unwrap());
-    let wake = ok(client.wake(None, None).unwrap());
+    let wake = ok(client.wake(&WakeQuery::default()).unwrap());
     assert!(wake.contains(&long), "{wake}");
-    assert!(ok(client.zoom("0-3").unwrap()).contains(&"y".repeat(200)));
     let dump = client.export().unwrap().unwrap();
-    assert_eq!(dump.memories[0].text, long);
+    assert_eq!(dump.summaries[0].4, Some("y".repeat(200)));
+    assert_eq!(dump.memories[0].4, long);
 }
 
 #[test]
@@ -270,7 +277,11 @@ fn the_whole_document_reads_in_one_reply_and_ends_like_the_last_part() {
 
     let parts = read_all(&client);
     assert_eq!(parts.len(), 3);
-    let whole = ok(client.wake_all().unwrap());
+    let all = WakeQuery {
+        all: true,
+        ..WakeQuery::default()
+    };
+    let whole = ok(client.wake(&all).unwrap());
     let in_parts: Vec<&str> = parts.iter().flat_map(|part| memory_lines(part)).collect();
     assert_eq!(memory_lines(&whole), in_parts);
     assert!(!whole.contains("Part "), "{whole}");

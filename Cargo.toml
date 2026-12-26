@@ -8,22 +8,32 @@ repository = "https://github.com/GustavoWidman/mnemosyne"
 
 [dependencies]
 argon2 = "0.6.0"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "form"] }
-chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
+futures-util = { version = "0.3.32", default-features = false }
 getrandom = "0.4.3"
-maud = "0.27.0"
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system"] }
 regex = "1.13.2"
 rmcp = { version = "3.12.0", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.3"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "io-util", "time", "sync"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+tokio-util = "0.7"
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
+tower-http = { version = "0.7.1", default-features = false, features = ["compression-gzip"] }
 ureq = { version = "3.5.2", features = ["json"] }
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
 
 [dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 rmcp = { version = "3.12.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest"] }
 tempfile = "3.27.0"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true

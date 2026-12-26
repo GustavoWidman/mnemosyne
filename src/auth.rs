@@ -3,6 +3,7 @@
 //! against the access table.
 
 mod access;
+mod name;
 mod password;
 mod session;
 mod token;
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 use axum::http::{HeaderMap, header};
 
 pub use access::{Access, Credential, Denied, Op, Peer, Principal, Rule, decide};
+pub use name::Names;
 pub use password::{GUESSES, Password, hash};
 pub use session::LIFETIME;
 pub use token::{Tokens, mint};
@@ -31,6 +33,7 @@ pub struct Gate {
     tokens: Tokens,
     password: Option<Password>,
     whois: Whois,
+    names: Names,
     sessions: Sessions,
     guesses: Guesses,
 }
@@ -47,19 +50,22 @@ pub enum SignIn {
 }
 
 impl Gate {
-    pub fn new(access: Access, tokens: Tokens, password: Option<Password>, whois: Whois) -> Self {
+    pub fn new(
+        access: Access,
+        tokens: Tokens,
+        password: Option<Password>,
+        whois: Whois,
+        names: Names,
+    ) -> Self {
         Self {
             access,
             tokens,
             password,
             whois,
+            names,
             sessions: Sessions::default(),
             guesses: Guesses::default(),
         }
-    }
-
-    pub fn access(&self) -> Access {
-        self.access
     }
 
     /// Whether someone can sign in at `/auth/login`.
@@ -68,7 +74,8 @@ impl Gate {
     }
 
     /// Who a request from `from` with `headers` is, if it may do `op`. Tailscale is asked only
-    /// when the access mode lets tailnet nodes in, and only about a tailnet address.
+    /// when the access mode lets tailnet nodes in, and only about a tailnet address. A node let
+    /// in by its address alone also has to call the server by one of its [`Names`].
     pub async fn admit(
         &self,
         from: SocketAddr,
@@ -81,7 +88,11 @@ impl Gate {
             false => Peer::Elsewhere,
         };
         let credential = rule.credentials.then(|| self.credential(headers)).flatten();
-        decide(self.access, peer, credential, op)
+        let principal = decide(self.access, peer, credential, op)?;
+        match (&principal, self.names.stranger(headers)) {
+            (Principal::Node(_), Some(host)) => Err(Denied::Misnamed(host)),
+            _ => Ok(principal),
+        }
     }
 
     /// A bearer token counts whether or not the server knows it; a session cookie the server

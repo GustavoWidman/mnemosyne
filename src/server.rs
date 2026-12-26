@@ -1,8 +1,8 @@
 //! The HTTP face of [`Service`]; [`crate::api`] describes the routes. Every bank route reads
-//! or writes, and [`Gate`] decides who may. The dashboard under `/dashboard` is a face of the
-//! same service, for people, behind the same gate.
+//! or writes, and [`Gate`] decides who may.
 
-mod web;
+mod listener;
+mod live;
 
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -20,10 +20,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any_service, get, post, put};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
+use tower_http::compression::CompressionLayer;
 
-use crate::api::{self, BankName, Dump, WakeQuery};
+pub use listener::Certificate;
+use listener::{Listener, Peer};
+
+use crate::api::{self, BankName, Rows, WakeQuery};
 use crate::auth::{self, Denied, Gate, Op, Principal, SignIn};
-use crate::core::{Part, Voice};
+use crate::core::{Origin, Part, Voice};
 use crate::mcp::{self, Visit};
 use crate::service::{Caller, Failure, Service};
 
@@ -50,37 +54,46 @@ pub fn router(service: Arc<Service>, gate: Arc<Gate>) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
+        .route("/v1/banks", get(banks))
         .route("/v1/banks/{bank}", put(create))
         .route("/v1/banks/{bank}/wake", get(wake))
         .route("/v1/banks/{bank}/notes", post(note))
+        .route("/v1/banks/{bank}/news", get(news))
         .route("/v1/banks/{bank}/nap", get(next_nap))
         .route("/v1/banks/{bank}/naps", post(nap))
         .route("/v1/banks/{bank}/zoom", get(zoom))
-        .route("/v1/banks/{bank}/recall", get(recall))
+        .route("/v1/banks/{bank}/recall", post(recall))
         .route("/v1/banks/{bank}/forget", post(forget))
         .route("/v1/banks/{bank}/config", get(config).post(configure))
+        .route("/v1/banks/{bank}/status", get(status))
+        .route(
+            "/v1/banks/{bank}/rows",
+            get(rows).layer(CompressionLayer::new()),
+        )
+        .route("/v1/banks/{bank}/live", get(live::live))
         .route(
             "/v1/banks/{bank}/import",
             post(import).layer(DefaultBodyLimit::max(IMPORT_BYTES)),
         )
-        .route("/v1/banks/{bank}/export", get(export))
         .route(
             "/mcp/{bank}",
             any_service(mcp).layer(middleware::from_fn_with_state(app.clone(), visit)),
         )
-        .merge(web::routes())
         .with_state(app)
 }
 
 /// Serves `service` on every one of `listeners` until `shutdown` resolves, then lets requests
-/// in flight finish.
+/// in flight finish. With a `certificate`, each listener speaks TLS to whoever starts with a
+/// handshake and plain HTTP to everyone else.
 pub async fn serve(
     listeners: Vec<TcpListener>,
+    certificate: Option<Certificate>,
     service: Arc<Service>,
     gate: Arc<Gate>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    let app = router(service, gate).into_make_service_with_connect_info::<SocketAddr>();
+    let app = router(service, gate).into_make_service_with_connect_info::<Peer>();
+    let tls = certificate.map(Certificate::acceptor);
     let (stop, stopped) = tokio::sync::watch::channel(());
     let mut servers = JoinSet::new();
     for listener in listeners {
@@ -88,6 +101,7 @@ pub async fn serve(
         let shutdown = async move {
             let _ = stopped.changed().await;
         };
+        let listener = Listener::new(listener, tls.clone())?;
         servers.spawn(
             axum::serve(listener, app.clone())
                 .with_graceful_shutdown(shutdown)
@@ -108,7 +122,7 @@ type Shared = State<Arc<Service>>;
 
 /// A caller let in to read, and whether it may also write.
 struct Reader(Caller, bool);
-/// A caller let in to write, which the store records as the source of what it writes.
+/// A caller let in to write, which the store records as the origin of what it writes.
 struct Writer(Caller);
 
 impl FromRequestParts<App> for Reader {
@@ -132,8 +146,10 @@ impl FromRequestParts<App> for Writer {
 fn peer(parts: &Parts) -> SocketAddr {
     parts
         .extensions
-        .get::<ConnectInfo<SocketAddr>>()
-        .map_or(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)), |info| info.0)
+        .get::<ConnectInfo<Peer>>()
+        .map_or(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)), |info| {
+            info.0.0
+        })
 }
 
 /// Lets a request to `/mcp/{bank}` in if it may read, and attaches the [`Visit`] each tool call
@@ -159,35 +175,52 @@ async fn visit(
             Err(refusal) => return denied(refusal),
         },
     };
+    let caller = Caller {
+        voice: Voice::Mcp,
+        origin: origin(headers, &principal, "mcp"),
+    };
     parts.extensions.insert(Visit {
         bank,
-        principal,
+        caller,
         write,
     });
     next.run(Request::from_parts(parts, body)).await
 }
 
 async fn admit(parts: &Parts, app: &App, op: Op) -> Result<(Caller, Principal), Response> {
-    let principal = check(parts, app, op).await.map_err(denied)?;
-    let program = parts
-        .headers
-        .get(api::PROGRAM)
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && value.len() <= HEADER_BYTES)
-        .unwrap_or("mnem");
+    let principal = app
+        .gate
+        .admit(peer(parts), &parts.headers, op)
+        .await
+        .map_err(denied)?;
+    let program = says(&parts.headers, api::PROGRAM).unwrap_or("mnem");
     let caller = Caller {
         voice: Voice::Cli {
             program: program.to_owned(),
         },
-        source: principal.to_string(),
+        origin: origin(&parts.headers, &principal, ""),
     };
     Ok((caller, principal))
 }
 
-/// Who the request is, if the gate lets it do `op`.
-async fn check(parts: &Parts, app: &App, op: Op) -> Result<Principal, Denied> {
-    app.gate.admit(peer(parts), &parts.headers, op).await
+/// What a caller's header says of it, if it says anything of a reasonable length.
+fn says<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let value = headers.get(name)?.to_str().ok()?.trim();
+    (!value.is_empty() && value.len() <= HEADER_BYTES).then_some(value)
+}
+
+fn origin(headers: &HeaderMap, principal: &Principal, agent: &str) -> Origin {
+    let says = |name| says(headers, name).unwrap_or_default().to_owned();
+    let mut origin = Origin {
+        node: principal.to_string(),
+        agent: says(api::AGENT),
+        project: says(api::PROJECT),
+        session: says(api::SESSION),
+    };
+    if origin.agent.is_empty() {
+        agent.clone_into(&mut origin.agent);
+    }
+    origin
 }
 
 fn denied(denied: Denied) -> Response {
@@ -254,16 +287,12 @@ fn cookie(headers: &HeaderMap, id: &str, seconds: u64) -> String {
     )
 }
 
-async fn blocking<T: Send + 'static>(
+/// Runs `op` on a thread that may block, and turns a failure into the response that says so.
+async fn run<T: Send + 'static>(
     service: Arc<Service>,
-    bank: String,
-    op: impl FnOnce(&Service, &BankName) -> Result<T, Failure> + Send + 'static,
+    op: impl FnOnce(&Service) -> Result<T, Failure> + Send + 'static,
 ) -> Result<T, Response> {
-    let bank: BankName = bank
-        .parse()
-        .map_err(|error: api::BankNameError| (StatusCode::BAD_REQUEST, error.to_string()))
-        .map_err(IntoResponse::into_response)?;
-    let outcome = tokio::task::spawn_blocking(move || op(&service, &bank)).await;
+    let outcome = tokio::task::spawn_blocking(move || op(&service)).await;
     let failure = match outcome {
         Ok(Ok(value)) => return Ok(value),
         Ok(Err(failure)) => failure,
@@ -284,14 +313,36 @@ async fn blocking<T: Send + 'static>(
     .into_response())
 }
 
+/// A bank's name from the path.
+struct Bank(BankName);
+
+impl FromRequestParts<App> for Bank {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Response> {
+        let Path(bank) = Path::<String>::from_request_parts(parts, app)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        let refused = |error: api::BankNameError| {
+            (StatusCode::BAD_REQUEST, error.to_string()).into_response()
+        };
+        bank.parse().map(Self).map_err(refused)
+    }
+}
+
 type Answer = Result<Response, Response>;
 
 fn text(reply: String) -> Response {
     reply.into_response()
 }
 
-async fn create(State(s): Shared, Path(bank): Path<String>, Writer(c): Writer) -> Answer {
-    let (created, reply) = blocking(s, bank, move |s, b| s.create(b, &c.voice)).await?;
+async fn banks(State(s): Shared, Reader(..): Reader) -> Answer {
+    let banks = run(s, |s| s.banks()).await?;
+    Ok(Json(banks).into_response())
+}
+
+async fn create(State(s): Shared, Bank(bank): Bank, Writer(c): Writer) -> Answer {
+    let (created, reply) = run(s, move |s| s.create(&bank, &c.voice)).await?;
     let status = if created {
         StatusCode::CREATED
     } else {
@@ -302,116 +353,124 @@ async fn create(State(s): Shared, Path(bank): Path<String>, Writer(c): Writer) -
 
 async fn wake(
     State(s): Shared,
-    Path(bank): Path<String>,
+    Bank(bank): Bank,
     Query(query): Query<WakeQuery>,
     Reader(c, writes): Reader,
 ) -> Answer {
-    let part = match (query.all, query.part) {
-        (false, part) => Part::Number(part.unwrap_or(1)),
-        (true, None) => Part::All,
-        (true, Some(_)) => {
-            let text = "Ask for one part or for all of them, not both.";
+    let part = match (query.part, query.all, query.fit) {
+        (part, false, None) => Part::Number(part.unwrap_or(1)),
+        (None, true, None) => Part::All,
+        (None, false, Some(bytes)) => Part::Fit(bytes),
+        _ => {
+            let text = "Ask for one part, for all of them or for a size, not for two of these.";
             return Err((StatusCode::BAD_REQUEST, text).into_response());
         }
     };
-    blocking(s, bank, move |s, b| {
-        s.wake(b, part, query.mark, &c.voice, writes)
-    })
-    .await
-    .map(text)
+    run(s, move |s| s.wake(&bank, part, query.mark, &c, writes))
+        .await
+        .map(text)
 }
 
 async fn note(
     State(s): Shared,
-    Path(bank): Path<String>,
+    Bank(bank): Bank,
     Writer(c): Writer,
     Json(note): Json<api::Note>,
 ) -> Answer {
-    blocking(s, bank, move |s, b| s.note(b, &note, &c))
+    run(s, move |s| s.note(&bank, &note, &c)).await.map(text)
+}
+
+async fn news(
+    State(s): Shared,
+    Bank(bank): Bank,
+    Query(query): Query<api::NewsQuery>,
+    Reader(c, _): Reader,
+) -> Answer {
+    run(s, move |s| s.news(&bank, query.since, &c))
         .await
         .map(text)
 }
 
-async fn next_nap(State(s): Shared, Path(bank): Path<String>, Writer(c): Writer) -> Answer {
-    blocking(s, bank, move |s, b| s.next_nap(b, &c.voice))
-        .await
-        .map(text)
+async fn next_nap(State(s): Shared, Bank(bank): Bank, Writer(c): Writer) -> Answer {
+    run(s, move |s| s.next_nap(&bank, &c)).await.map(text)
 }
 
 async fn nap(
     State(s): Shared,
-    Path(bank): Path<String>,
+    Bank(bank): Bank,
     Writer(c): Writer,
     Json(nap): Json<api::Nap>,
 ) -> Answer {
-    blocking(s, bank, move |s, b| s.nap(b, &nap, &c))
-        .await
-        .map(text)
+    run(s, move |s| s.nap(&bank, &nap, &c)).await.map(text)
 }
 
 async fn zoom(
     State(s): Shared,
-    Path(bank): Path<String>,
+    Bank(bank): Bank,
     Query(query): Query<api::ZoomQuery>,
     Reader(c, _): Reader,
 ) -> Answer {
-    blocking(s, bank, move |s, b| s.zoom(b, &query.block, &c.voice))
+    run(s, move |s| s.zoom(&bank, &query.range, &c))
         .await
         .map(text)
 }
 
 async fn recall(
     State(s): Shared,
-    Path(bank): Path<String>,
-    Query(query): Query<api::RecallQuery>,
+    Bank(bank): Bank,
     Reader(c, _): Reader,
+    Json(search): Json<api::Search>,
 ) -> Answer {
-    blocking(s, bank, move |s, b| s.recall(b, &query.pattern, &c.voice))
+    run(s, move |s| s.recall(&bank, &search, &c))
         .await
         .map(text)
 }
 
 async fn forget(
     State(s): Shared,
-    Path(bank): Path<String>,
+    Bank(bank): Bank,
     Writer(c): Writer,
     Json(forget): Json<api::Forget>,
 ) -> Answer {
-    blocking(s, bank, move |s, b| s.forget(b, &forget.block, &c.voice))
+    run(s, move |s| s.forget(&bank, &forget.block, &c))
         .await
         .map(text)
 }
 
-async fn config(State(s): Shared, Path(bank): Path<String>, Reader(c, _): Reader) -> Answer {
-    blocking(s, bank, move |s, b| s.config(b, &[], &c.voice))
-        .await
-        .map(text)
+async fn config(State(s): Shared, Bank(bank): Bank, Reader(c, _): Reader) -> Answer {
+    run(s, move |s| s.config(&bank, &[], &c)).await.map(text)
 }
 
 async fn configure(
     State(s): Shared,
-    Path(bank): Path<String>,
+    Bank(bank): Bank,
     Writer(c): Writer,
     Json(config): Json<api::Config>,
 ) -> Answer {
-    blocking(s, bank, move |s, b| s.config(b, &config.set, &c.voice))
+    run(s, move |s| s.config(&bank, &config.set, &c))
         .await
         .map(text)
+}
+
+async fn status(State(s): Shared, Bank(bank): Bank, Reader(c, _): Reader) -> Answer {
+    run(s, move |s| s.status(&bank, &c)).await.map(text)
+}
+
+async fn rows(
+    State(s): Shared,
+    Bank(bank): Bank,
+    Query(query): Query<api::After>,
+    Reader(c, _): Reader,
+) -> Answer {
+    let rows = run(s, move |s| s.rows(&bank, query.after, &c.voice)).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(rows)).into_response())
 }
 
 async fn import(
     State(s): Shared,
-    Path(bank): Path<String>,
+    Bank(bank): Bank,
     Writer(c): Writer,
-    Json(dump): Json<Dump>,
+    Json(rows): Json<Rows>,
 ) -> Answer {
-    blocking(s, bank, move |s, b| s.import(b, &dump, &c))
-        .await
-        .map(text)
-}
-
-async fn export(State(s): Shared, Path(bank): Path<String>, Writer(c): Writer) -> Answer {
-    blocking(s, bank, move |s, b| s.export(b, &c.voice))
-        .await
-        .map(|dump| Json(dump).into_response())
+    run(s, move |s| s.import(&bank, rows, &c)).await.map(text)
 }

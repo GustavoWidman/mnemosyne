@@ -101,6 +101,8 @@ pub enum Denied {
     NotGranted(String),
     /// Off the tailnet, on a server that answers only its tailnet.
     OffTailnet,
+    /// A tailnet node that reached the server by a name the server does not go by.
+    Misnamed(String),
 }
 
 impl Denied {
@@ -109,6 +111,7 @@ impl Denied {
         match self {
             Self::NoCredential | Self::WrongToken => 401,
             Self::NotGranted(_) | Self::OffTailnet => 403,
+            Self::Misnamed(_) => 421,
         }
     }
 }
@@ -132,6 +135,11 @@ impl fmt::Display for Denied {
             ),
             Self::OffTailnet => f.write_str(
                 "This memory server answers only its tailnet. Reach it over tailscale.",
+            ),
+            Self::Misnamed(host) => write!(
+                f,
+                "This memory server does not go by the name {host}. Use its tailnet name, or \
+                 start mnemosyned with --name {host}."
             ),
         }
     }

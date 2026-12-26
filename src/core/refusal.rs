@@ -1,4 +1,4 @@
-use super::{Block, Command, Voice};
+use super::{Block, Command, Range, Voice};
 
 /// A request the memory turns down. Each one renders as a reply that says what to run instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7,15 +7,14 @@ pub enum Refusal {
     Future { mark: u64, now: u64 },
     /// A wake part the document does not have.
     NoPart { part: usize, parts: usize },
-    /// A zoom into a block that starts past the last memory.
-    Outside { block: Block, len: u64 },
+    /// A zoom into a range that starts past the last memory.
+    Outside { range: Range, len: u64 },
     /// A summary of a block whose memories do not all exist yet.
     Incomplete { block: Block, len: u64 },
     /// A summary of a block that already has one.
     Saved { block: Block },
-    /// A summary of a block that has to wait: the blocks before it at its size, or its halves,
-    /// have no summary yet.
-    OutOfOrder { block: Block },
+    /// A summary of a block whose halves have no summary yet.
+    Early { block: Block },
 }
 
 impl Refusal {
@@ -31,13 +30,13 @@ impl Refusal {
                 plural(parts as u64, "part", "parts"),
                 voice.say(Command::Wake)
             ),
-            Self::Outside { block, len } => format!(
-                "#{block} starts past the last memory; the memory holds {}. Read it: {}",
+            Self::Outside { range, len } => format!(
+                "#{range} starts past the last memory; the memory holds {}. Read it: {}",
                 plural(len, "memory", "memories"),
                 voice.say(Command::Wake)
             ),
             Self::Incomplete { block, len } => format!(
-                "#{block} reaches past the last memory; the memory holds {}. Get the block \
+                "#{block} reaches past the last memory; the memory holds {}. Get a block \
                  that is ready: {}",
                 plural(len, "memory", "memories"),
                 voice.say(Command::NextNap)
@@ -46,9 +45,9 @@ impl Refusal {
                 "#{block} already has a summary. Get the next block: {}",
                 voice.say(Command::NextNap)
             ),
-            Self::OutOfOrder { block } => format!(
-                "#{block} has to wait for the blocks before it and its halves. Get the block \
-                 that is ready: {}",
+            Self::Early { block } => format!(
+                "#{block} has to wait for the summaries of its halves. Get a block that is \
+                 ready: {}",
                 voice.say(Command::NextNap)
             ),
         }

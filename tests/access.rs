@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use argon2::password_hash::PasswordHasher;
 use argon2::{Algorithm, Argon2, Params, Version};
 use axum::http::{HeaderMap, HeaderValue, header};
-use mnemosyne::auth::{self, Access, Gate, Op, Password, Tokens, Whois};
+use mnemosyne::auth::{self, Access, Gate, Names, Op, Password, Tokens, Whois};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
 
@@ -173,6 +173,7 @@ async fn every_mode_lets_in_or_refuses_every_kind_of_caller() {
             Tokens::parse(&line).unwrap(),
             Some(cheap_hash(PASSWORD)),
             whois,
+            Names::default(),
         ));
         let session = match gate.sign_in(PASSWORD.to_owned()).await {
             Ok(id) => id,
@@ -279,10 +280,49 @@ async fn without_a_capability_every_tailnet_node_is_let_in() {
         socket: tailscaled.socket.clone(),
         capability: None,
     };
-    let gate = Gate::new(Access::Tailnet, Tokens::default(), None, whois);
+    let gate = Gate::new(
+        Access::Tailnet,
+        Tokens::default(),
+        None,
+        whois,
+        Names::default(),
+    );
     let from = "100.64.0.2:41641".parse().unwrap();
     let principal = gate.admit(from, &HeaderMap::new(), Op::Write).await;
     assert_eq!(principal.unwrap().to_string(), "phone");
+}
+
+#[tokio::test]
+async fn a_node_is_let_in_only_by_a_name_that_is_the_servers() {
+    let ip: IpAddr = "100.64.0.2".parse().unwrap();
+    let phone = (200, node("phone", "someone@example.com", "null"));
+    let tailscaled = tailscaled(HashMap::from([(ip, phone)])).await;
+    let whois = Whois {
+        socket: tailscaled.socket.clone(),
+        capability: None,
+    };
+    let names = Names::new(vec!["Memory.example.com".to_owned()]);
+    let gate = Gate::new(Access::Tailnet, Tokens::default(), None, whois, names);
+    let from = "100.64.0.2:41641".parse().unwrap();
+    for own in [
+        "100.64.0.9:45732",
+        "[fd7a:115c:a1e0::9]:45732",
+        "oracle:45732",
+        "oracle.tail1234.ts.net",
+        "memory.example.com:443",
+    ] {
+        let let_in = gate.admit(from, &headers(&[("host", own)]), Op::Read).await;
+        assert!(let_in.is_ok(), "{own}");
+    }
+    for stranger in [
+        "evil.example.com:45732",
+        "ts.net.example.com",
+        "example.com",
+    ] {
+        let headers = headers(&[("host", stranger)]);
+        let denied = gate.admit(from, &headers, Op::Read).await.unwrap_err();
+        assert_eq!(denied.status(), 421, "{stranger}");
+    }
 }
 
 #[tokio::test]
@@ -291,7 +331,13 @@ async fn a_tailscaled_that_is_not_there_puts_everyone_off_the_tailnet() {
         socket: "/nonexistent/tailscaled.sock".into(),
         capability: None,
     };
-    let gate = Gate::new(Access::Tailnet, Tokens::default(), None, whois);
+    let gate = Gate::new(
+        Access::Tailnet,
+        Tokens::default(),
+        None,
+        whois,
+        Names::default(),
+    );
     let from = "100.64.0.1:41641".parse().unwrap();
     let denied = gate
         .admit(from, &HeaderMap::new(), Op::Read)

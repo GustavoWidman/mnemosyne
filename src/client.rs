@@ -5,14 +5,16 @@ use std::time::Duration;
 use serde::Serialize;
 use ureq::Agent;
 use ureq::http::Response;
-use uuid::Uuid;
 
-use crate::api::{self, BankName, Dump};
+use crate::api::{self, BankName, Note, Rows, Search, WakeQuery};
+use crate::identity::Identity;
 
-const TIMEOUT: Duration = Duration::from_secs(60);
-const IMPORT_TIMEOUT: Duration = Duration::from_secs(600);
-
-const NOTE_ATTEMPTS: u32 = 3;
+/// How long the server's machine may take to accept a connection. A tailnet path that has to
+/// be found first takes a second or two.
+const CONNECT: Duration = Duration::from_secs(4);
+const TIMEOUT: Duration = Duration::from_secs(30);
+/// For a whole bank, in or out.
+const BULK_TIMEOUT: Duration = Duration::from_secs(600);
 
 const REPLY_BYTES: u64 = 1 << 30;
 
@@ -31,24 +33,45 @@ pub struct Unreachable(pub String);
 pub struct Client {
     agent: Agent,
     bank: String,
-    program: String,
-    authorization: Option<String>,
+    headers: Vec<(&'static str, String)>,
 }
 
 impl Client {
-    /// A client for `bank` on the server at `url`, sending `token` as a bearer token when given.
-    pub fn new(url: &str, bank: &BankName, program: &str, token: Option<&str>) -> Self {
+    /// A client for `bank` on the server at `url`, sending `token` as a bearer token when
+    /// given. `program` is what replies start the commands they name with.
+    pub fn new(
+        url: &str,
+        bank: &BankName,
+        program: &str,
+        token: Option<&str>,
+        identity: &Identity,
+    ) -> Self {
         let agent = Agent::config_builder()
             .http_status_as_error(false)
+            .timeout_connect(Some(CONNECT))
             .timeout_global(Some(TIMEOUT))
             .user_agent(concat!("mnem/", env!("CARGO_PKG_VERSION")))
             .build()
             .new_agent();
+        let headers = [
+            (api::PROGRAM, program.to_owned()),
+            (api::AGENT, identity.agent.clone()),
+            (api::PROJECT, identity.project.clone()),
+            (api::SESSION, identity.session.clone()),
+            (
+                "authorization",
+                token
+                    .map(|token| format!("Bearer {token}"))
+                    .unwrap_or_default(),
+            ),
+        ];
         Self {
             agent,
             bank: format!("{}/v1/banks/{bank}", url.trim_end_matches('/')),
-            program: program.to_owned(),
-            authorization: token.map(|token| format!("Bearer {token}")),
+            headers: headers
+                .into_iter()
+                .filter(|(_, value)| !value.is_empty())
+                .collect(),
         }
     }
 
@@ -57,40 +80,22 @@ impl Client {
         answer(self.who(request).send_empty())
     }
 
-    pub fn wake(&self, part: Option<usize>, mark: Option<u64>) -> Result<Answer, Unreachable> {
-        let mut query = Vec::new();
-        if let Some(part) = part {
-            query.push(("part", part.to_string()));
-        }
-        if let Some(mark) = mark {
-            query.push(("mark", mark.to_string()));
-        }
-        self.get("wake", &query)
+    pub fn wake(&self, query: &WakeQuery) -> Result<Answer, Unreachable> {
+        let mut pairs = vec![("all", query.all.to_string())];
+        pairs.extend(query.part.map(|part| ("part", part.to_string())));
+        pairs.extend(query.mark.map(|mark| ("mark", mark.to_string())));
+        pairs.extend(query.fit.map(|fit| ("fit", fit.to_string())));
+        self.get("wake", &pairs)
     }
 
-    /// The whole wake document in one reply, as the memory is now.
-    pub fn wake_all(&self) -> Result<Answer, Unreachable> {
-        self.get("wake", &[("all", "true".to_owned())])
+    /// Saves memories. Sending the same note again writes nothing more.
+    pub fn note(&self, note: &Note) -> Result<Answer, Unreachable> {
+        self.post("notes", note)
     }
 
-    /// Saves a memory. With no answer it sends the note again under the same `request`, so the
-    /// memory is written once however many attempts reach the server.
-    pub fn note(&self, text: &str, date: &str, request: Uuid) -> Result<Answer, Unreachable> {
-        let note = api::Note {
-            text: text.to_owned(),
-            date: date.to_owned(),
-            request,
-        };
-        let mut attempt = 1;
-        loop {
-            match self.post("notes", &note) {
-                Err(_) if attempt < NOTE_ATTEMPTS => {
-                    std::thread::sleep(Duration::from_millis(250) * attempt);
-                    attempt += 1;
-                }
-                reply => return reply,
-            }
-        }
+    pub fn news(&self, since: Option<u64>) -> Result<Answer, Unreachable> {
+        let since = since.map(|since| ("since", since.to_string()));
+        self.get("news", since.as_slice())
     }
 
     pub fn next_nap(&self) -> Result<Answer, Unreachable> {
@@ -105,12 +110,12 @@ impl Client {
         self.post("naps", &nap)
     }
 
-    pub fn zoom(&self, block: &str) -> Result<Answer, Unreachable> {
-        self.get("zoom", &[("block", block.to_owned())])
+    pub fn zoom(&self, range: &str) -> Result<Answer, Unreachable> {
+        self.get("zoom", &[("range", range.to_owned())])
     }
 
-    pub fn recall(&self, pattern: &str) -> Result<Answer, Unreachable> {
-        self.get("recall", &[("pattern", pattern.to_owned())])
+    pub fn recall(&self, search: &Search) -> Result<Answer, Unreachable> {
+        self.post("recall", search)
     }
 
     pub fn forget(&self, block: &str) -> Result<Answer, Unreachable> {
@@ -131,19 +136,28 @@ impl Client {
         self.post("config", &config)
     }
 
-    pub fn import(&self, dump: &Dump) -> Result<Answer, Unreachable> {
+    pub fn status(&self) -> Result<Answer, Unreachable> {
+        self.get("status", &[])
+    }
+
+    pub fn import(&self, rows: &Rows) -> Result<Answer, Unreachable> {
         let request = self
             .agent
             .post(format!("{}/import", self.bank))
             .config()
-            .timeout_global(Some(IMPORT_TIMEOUT))
+            .timeout_global(Some(BULK_TIMEOUT))
             .build();
-        answer(self.who(request).send_json(dump))
+        answer(self.who(request).send_json(rows))
     }
 
     /// The whole bank, or the server's refusal.
-    pub fn export(&self) -> Result<Result<Dump, Answer>, Unreachable> {
-        let request = self.agent.get(format!("{}/export", self.bank));
+    pub fn export(&self) -> Result<Result<Rows, Answer>, Unreachable> {
+        let request = self
+            .agent
+            .get(format!("{}/rows", self.bank))
+            .config()
+            .timeout_global(Some(BULK_TIMEOUT))
+            .build();
         let mut response = self.who(request).call().map_err(lost)?;
         if !response.status().is_success() {
             return answer(Ok(response)).map(Err);
@@ -166,11 +180,10 @@ impl Client {
     }
 
     fn who<B>(&self, request: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
-        let request = request.header(api::PROGRAM, &self.program);
-        match &self.authorization {
-            Some(authorization) => request.header("authorization", authorization),
-            None => request,
-        }
+        let headers = self.headers.iter();
+        headers.fold(request, |request, (name, value)| {
+            request.header(*name, value)
+        })
     }
 }
 

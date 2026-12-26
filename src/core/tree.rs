@@ -1,4 +1,4 @@
-use super::{Block, MemoryId, Span};
+use super::{MemoryId, Span};
 
 /// The spans the wake document prints for the first `t` memories, oldest first.
 ///
@@ -64,20 +64,45 @@ pub fn sizes(t: u64) -> impl Iterator<Item = u64> {
     std::iter::successors(Some(2u64), |size| size.checked_mul(2)).take_while(move |&size| size <= t)
 }
 
-/// The blocks within the first `t` memories that have no summary yet, smallest first, then
-/// oldest first.
+/// The aligned spans that tile `[lo, end)`, split evenly down to at most `budget` of them.
 ///
-/// Each size's summaries form a dense prefix, so `level_len(size)`, how many summaries of that
-/// size exist, says exactly which blocks are missing.
-pub fn pending(t: u64, level_len: impl Fn(u64) -> u64) -> impl Iterator<Item = Block> {
-    sizes(t).flat_map(move |size| {
-        (level_len(size)..t / size)
-            .map(move |index| Block::new(index * size, size).expect("an aligned block"))
-    })
-}
-
-pub fn pending_count(t: u64, level_len: impl Fn(u64) -> u64) -> u64 {
-    sizes(t)
-        .map(|size| (t / size).saturating_sub(level_len(size)))
-        .sum()
+/// It starts from the fewest spans that tile the range and halves every one of the largest size
+/// while the result still fits, so a block opens into pieces of one size.
+pub fn split(lo: u64, end: u64, budget: usize) -> Vec<Span> {
+    let mut spans = Vec::new();
+    let mut at = lo;
+    while at < end {
+        let aligned = if at == 0 {
+            u64::MAX
+        } else {
+            1 << at.trailing_zeros()
+        };
+        let size = aligned.min(1 << (end - at).ilog2());
+        spans.push((at, size));
+        at += size;
+    }
+    loop {
+        let largest = spans.iter().map(|&(_, size)| size).max().unwrap_or(1);
+        let halved = spans.iter().filter(|&&(_, size)| size == largest).count();
+        if largest == 1 || spans.len() + halved > budget.max(2) {
+            break;
+        }
+        spans = spans
+            .into_iter()
+            .flat_map(|(lo, size)| {
+                let half = size / 2;
+                let halves = [(lo, half), (lo + half, half)];
+                let whole = [(lo, size)];
+                let split = size == largest;
+                halves
+                    .into_iter()
+                    .filter(move |_| split)
+                    .chain(whole.into_iter().filter(move |_| !split))
+            })
+            .collect();
+    }
+    spans
+        .into_iter()
+        .map(|(lo, size)| Span::new(lo, size).expect("tiles are aligned powers of two"))
+        .collect()
 }
