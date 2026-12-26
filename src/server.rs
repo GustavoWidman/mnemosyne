@@ -327,7 +327,7 @@ async fn logout(
 }
 
 /// The session cookie, `Secure` when the request came over https, to here or to a proxy in
-/// front. Only the cookie's flags trust the proxy's header: who the caller is never comes from it.
+/// front. Only the cookie's flags trust that header.
 fn cookie(peer: Peer, headers: &HeaderMap, id: &str, seconds: u64) -> String {
     let proxied = headers
         .get("x-forwarded-proto")
