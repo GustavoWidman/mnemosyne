@@ -161,7 +161,8 @@ impl fmt::Display for Denied {
             ),
             Self::Plain(host) => write!(
                 f,
-                "This memory server goes by the name {host} over https alone."
+                "This memory server goes by the name {host} over https alone. Use that or its \
+                 address, or start mnemosyned with --name {host}."
             ),
         }
     }

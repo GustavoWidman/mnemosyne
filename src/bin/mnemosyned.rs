@@ -66,7 +66,8 @@ struct Args {
     certificate_key: Option<PathBuf>,
 
     /// Another name tailnet nodes may reach the server by, such as memory.example.com. Its
-    /// addresses, names under ts.net and those in the addresses below need no mention.
+    /// addresses need no mention, and over https neither do names under ts.net and those in the
+    /// addresses below. A name given here counts over plain http too.
     #[arg(long = "name", env = "MNEMOSYNE_NAMES", value_delimiter = ',')]
     names: Vec<String>,
 

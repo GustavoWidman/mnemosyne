@@ -109,8 +109,9 @@ in
       default = [ ];
       example = [ "memory.example.com" ];
       description = ''
-        Other names tailnet nodes may reach the server by. Its addresses, names under ts.net
-        and those in `publicUrl`, `mcpUrl` and `tailnetUrl` need no mention.
+        Other names tailnet nodes may reach the server by. Its addresses need no mention, and
+        over https neither do names under ts.net and those in `publicUrl`, `mcpUrl` and
+        `tailnetUrl`. A name given here counts over plain http too.
       '';
     };
 
