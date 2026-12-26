@@ -26,7 +26,8 @@ pub struct Answer {
     pub body: String,
 }
 
-/// The server did not answer: refused connection, timeout, or a reply cut short.
+/// The server did not answer: refused connection, timeout, a reply cut short, or a server that
+/// answers its tailnet to a machine that is off it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unreachable(pub String);
 
@@ -159,6 +160,7 @@ impl Client {
             .timeout_global(Some(BULK_TIMEOUT))
             .build();
         let mut response = self.who(request).call().map_err(lost)?;
+        on_tailnet(&response)?;
         if !response.status().is_success() {
             return answer(Ok(response)).map(Err);
         }
@@ -189,6 +191,7 @@ impl Client {
 
 fn answer(result: Result<Response<ureq::Body>, ureq::Error>) -> Result<Answer, Unreachable> {
     let mut response = result.map_err(lost)?;
+    on_tailnet(&response)?;
     let status = response.status();
     let body = response
         .body_mut()
@@ -201,6 +204,13 @@ fn answer(result: Result<Response<ureq::Body>, ureq::Error>) -> Result<Answer, U
         status: status.as_u16(),
         body,
     })
+}
+
+fn on_tailnet(response: &Response<ureq::Body>) -> Result<(), Unreachable> {
+    match response.headers().contains_key(api::OFF_TAILNET) {
+        true => Err(Unreachable("this machine is off its tailnet".to_owned())),
+        false => Ok(()),
+    }
 }
 
 fn lost(error: ureq::Error) -> Unreachable {

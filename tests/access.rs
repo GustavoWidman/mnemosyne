@@ -1,87 +1,21 @@
 //! Every access mode against every kind of caller, for a read and a write, through the gate a
 //! request passes: a fake tailscaled answers whois on a unix socket as tailscale 1.104 does.
 
+mod common;
+
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 
 use argon2::password_hash::PasswordHasher;
 use argon2::{Algorithm, Argon2, Params, Version};
 use axum::http::{HeaderMap, HeaderValue, header};
 use mnemosyne::auth::{self, Access, Gate, Names, Op, Password, Tokens, Whois};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixListener;
 
-const CAPABILITY: &str = "example.com/cap/mnemosyne";
+use common::tailscaled::{CAPABILITY, granted, node, tailscaled};
+
 const PASSWORD: &str = "correct horse";
-
-/// A node its user signed in, as `CapMap` sits in whois.
-fn node(name: &str, login: &str, cap_map: &str) -> String {
-    format!(
-        r#"{{
-  "Node": {{ "ID": 1, "Name": "{name}.tail0000.ts.net.", "Addresses": ["100.64.0.1/32"] }},
-  "UserProfile": {{ "ID": 2, "LoginName": "{login}", "DisplayName": "Someone" }},
-  "CapMap": {cap_map}
-}}"#
-    )
-}
-
-fn granted() -> String {
-    format!(r#"{{ "{CAPABILITY}": [{{}}], "example.com/cap/other": [{{ "x": 1 }}] }}"#)
-}
-
-struct Tailscaled {
-    socket: PathBuf,
-    asked: Arc<AtomicUsize>,
-    _dir: tempfile::TempDir,
-}
-
-/// Answers whois for each address in `answers` with its status and body, and 404 for the rest,
-/// as tailscaled does for an address it knows no peer at.
-async fn tailscaled(answers: HashMap<IpAddr, (u16, String)>) -> Tailscaled {
-    let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("tailscaled.sock");
-    let listener = UnixListener::bind(&socket).unwrap();
-    let asked = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&asked);
-    tokio::spawn(async move {
-        loop {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            counted.fetch_add(1, Ordering::SeqCst);
-            let mut request = Vec::new();
-            while !request.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                stream.read_exact(&mut byte).await.unwrap();
-                request.push(byte[0]);
-            }
-            let request = String::from_utf8(request).unwrap();
-            assert!(
-                request.contains("\r\nHost: local-tailscaled.sock\r\n"),
-                "{request}"
-            );
-            let addr = request
-                .split_whitespace()
-                .nth(1)
-                .and_then(|path| path.strip_prefix("/localapi/v0/whois?addr="))
-                .unwrap();
-            let ip: IpAddr = addr.parse().unwrap();
-            let (status, body) = answers
-                .get(&ip)
-                .cloned()
-                .unwrap_or((404, format!("no match for IP:port {ip}")));
-            let reply =
-                format!("HTTP/1.0 {status} X\r\nContent-Type: application/json\r\n\r\n{body}");
-            stream.write_all(reply.as_bytes()).await.unwrap();
-        }
-    });
-    Tailscaled {
-        socket,
-        asked,
-        _dir: dir,
-    }
-}
 
 fn cheap_hash(password: &str) -> Password {
     let params = Params::new(8, 1, 1, None).unwrap();
@@ -158,8 +92,7 @@ async fn every_mode_lets_in_or_refuses_every_kind_of_caller() {
             ip("100.64.0.4"),
             (500, "tailscaled is having a day".to_owned()),
         ),
-    ]))
-    .await;
+    ]));
     let (token, line) = auth::mint("ci").unwrap();
     let bearer = format!("Bearer {token}");
 
@@ -274,8 +207,7 @@ async fn without_a_capability_every_tailnet_node_is_let_in() {
     let tailscaled = tailscaled(HashMap::from([(
         ip("100.64.0.2"),
         (200, node("phone", "someone@example.com", "null")),
-    )]))
-    .await;
+    )]));
     let whois = Whois {
         socket: tailscaled.socket.clone(),
         capability: None,
@@ -296,7 +228,7 @@ async fn without_a_capability_every_tailnet_node_is_let_in() {
 async fn a_node_is_let_in_only_by_a_name_that_is_the_servers() {
     let ip: IpAddr = "100.64.0.2".parse().unwrap();
     let phone = (200, node("phone", "someone@example.com", "null"));
-    let tailscaled = tailscaled(HashMap::from([(ip, phone)])).await;
+    let tailscaled = tailscaled(HashMap::from([(ip, phone)]));
     let whois = Whois {
         socket: tailscaled.socket.clone(),
         capability: None,
@@ -377,4 +309,49 @@ fn a_minted_token_is_let_in_by_its_line_alone() {
     assert!(auth::mint("two words").is_err());
     assert!(Tokens::parse("ci not-a-hash").is_err());
     assert!(Tokens::parse(&format!("{line}\n{}", line.replace("ci ", "cd "))).is_err());
+}
+
+#[tokio::test]
+async fn a_proxys_caller_is_whoever_it_puts_last() {
+    let ip: IpAddr = "100.64.0.1".parse().unwrap();
+    let laptop = (200, node("laptop", "someone@example.com", &granted()));
+    let tailscaled = tailscaled(HashMap::from([(ip, laptop)]));
+    let whois = Whois {
+        socket: tailscaled.socket.clone(),
+        capability: Some(CAPABILITY.to_owned()),
+    };
+    let gate = Gate::new(
+        Access::Tailnet,
+        Tokens::default(),
+        None,
+        whois,
+        Names::default(),
+    )
+    .behind(vec!["127.0.0.1".parse().unwrap()]);
+    let proxy: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+    let forwarded = "x-forwarded-for";
+
+    #[rustfmt::skip]
+    let cases = [
+        ("the node alone",              headers(&[(forwarded, "100.64.0.1")]), true),
+        ("the node behind another",     headers(&[(forwarded, "203.0.113.7, 100.64.0.1")]), true),
+        ("the node in a second header", headers(&[(forwarded, "203.0.113.7"), (forwarded, "100.64.0.1")]), true),
+        ("someone naming the node",     headers(&[(forwarded, "100.64.0.1, 203.0.113.7")]), false),
+        ("the same in two headers",     headers(&[(forwarded, "100.64.0.1"), (forwarded, "203.0.113.7")]), false),
+        ("no address",                  headers(&[(forwarded, "100.64.0.1, unknown")]), false),
+        ("an empty end",                headers(&[(forwarded, "100.64.0.1,")]), false),
+        ("nothing said",                headers(&[]), false),
+        ("another header",              headers(&[("forwarded", "for=100.64.0.1"), ("x-real-ip", "100.64.0.1")]), false),
+    ];
+    for (name, headers, let_in) in cases {
+        let admitted = gate.admit(proxy, &headers, Op::Write).await;
+        assert_eq!(admitted.is_ok(), let_in, "{name}: {admitted:?}");
+    }
+
+    let claim = headers(&[(forwarded, "100.64.0.1")]);
+    for stranger in ["127.0.0.2:50000", "203.0.113.7:50000", "[::1]:50000"] {
+        let from = stranger.parse().unwrap();
+        let denied = gate.admit(from, &claim, Op::Read).await.unwrap_err();
+        assert_eq!(denied, auth::Denied::OffTailnet, "{stranger} is no proxy");
+    }
 }

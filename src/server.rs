@@ -1,6 +1,7 @@
 //! The HTTP face of [`Service`]; [`crate::api`] describes the routes. Every bank route reads
 //! or writes, and [`Gate`] decides who may.
 
+mod doors;
 mod listener;
 mod live;
 mod site;
@@ -17,7 +18,7 @@ use axum::extract::{
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{AppendHeaders, IntoResponse, Response};
 use axum::routing::{any, any_service, get, post, put};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -28,7 +29,7 @@ pub use listener::Certificate;
 use listener::{Listener, Peer};
 
 use crate::api::{self, BankName, Rows, WakeQuery};
-use crate::auth::{self, Denied, Gate, Op, Principal, SignIn};
+use crate::auth::{self, Denied, Gate, Guest, Op, Principal, SignIn};
 use crate::core::{Origin, Part, Voice};
 use crate::mcp::{self, Visit};
 use crate::service::{Caller, Failure, Service};
@@ -67,6 +68,7 @@ pub fn router(service: Arc<Service>, gate: Arc<Gate>, web: Option<&std::path::Pa
         .layer(CompressionLayer::new().compress_when(SizeAbove::new(PACKED_BYTES)));
     let api = Router::new()
         .merge(long)
+        .merge(doors::routes())
         .route("/healthz", get(|| async { "ok" }))
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
@@ -145,8 +147,10 @@ impl FromRequestParts<App> for Reader {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Response> {
-        let (caller, principal) = admit(parts, app, Op::Read).await?;
-        Ok(Self(caller, principal != Principal::Anyone))
+        let guest = meet(parts, app).await;
+        let principal = guest.may(Op::Read).map_err(denied)?;
+        let writes = guest.may(Op::Write).is_ok();
+        Ok(Self(caller(parts, &principal), writes))
     }
 }
 
@@ -154,8 +158,22 @@ impl FromRequestParts<App> for Writer {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Response> {
-        let (caller, _) = admit(parts, app, Op::Write).await?;
-        Ok(Self(caller))
+        let principal = meet(parts, app).await.may(Op::Write).map_err(denied)?;
+        Ok(Self(caller(parts, &principal)))
+    }
+}
+
+async fn meet(parts: &Parts, app: &App) -> Guest {
+    app.gate.meet(peer(parts), &parts.headers, None).await
+}
+
+fn caller(parts: &Parts, principal: &Principal) -> Caller {
+    let program = says(&parts.headers, api::PROGRAM).unwrap_or("mnem");
+    Caller {
+        voice: Voice::Cli {
+            program: program.to_owned(),
+        },
+        origin: origin(&parts.headers, principal, ""),
     }
 }
 
@@ -183,14 +201,20 @@ async fn visit(
         }
     };
     let (mut parts, body) = request.into_parts();
-    let (from, headers) = (peer(&parts), &parts.headers);
-    let (principal, write) = match app.gate.admit(from, headers, Op::Write).await {
-        Ok(principal) => (principal, Ok(())),
-        Err(refusal) => match app.gate.admit(from, headers, Op::Read).await {
-            Ok(principal) => (principal, Err(refusal.to_string())),
-            Err(refusal) => return denied(refusal),
-        },
+    let headers = &parts.headers;
+    let guest = app.gate.meet(peer(&parts), headers, Some(&bank)).await;
+    let principal = match guest.may(Op::Read) {
+        Ok(principal) => principal,
+        Err(refusal @ Denied::Misnamed(_)) => return denied(refusal),
+        Err(refusal) => {
+            return match app.gate.doors() {
+                Some(doors) => doors::signpost(doors, &bank, headers, denied(refusal)),
+                None => denied(refusal),
+            };
+        }
     };
+    let write = guest.may(Op::Write);
+    let write = write.map(|_| ()).map_err(|refusal| refusal.to_string());
     let caller = Caller {
         voice: Voice::Mcp,
         origin: origin(headers, &principal, "mcp"),
@@ -201,22 +225,6 @@ async fn visit(
         write,
     });
     next.run(Request::from_parts(parts, body)).await
-}
-
-async fn admit(parts: &Parts, app: &App, op: Op) -> Result<(Caller, Principal), Response> {
-    let principal = app
-        .gate
-        .admit(peer(parts), &parts.headers, op)
-        .await
-        .map_err(denied)?;
-    let program = says(&parts.headers, api::PROGRAM).unwrap_or("mnem");
-    let caller = Caller {
-        voice: Voice::Cli {
-            program: program.to_owned(),
-        },
-        origin: origin(&parts.headers, &principal, ""),
-    };
-    Ok((caller, principal))
 }
 
 /// What a caller's header says of it, if it says anything of a reasonable length.
@@ -242,6 +250,10 @@ fn origin(headers: &HeaderMap, principal: &Principal, agent: &str) -> Origin {
 fn denied(denied: Denied) -> Response {
     let status = StatusCode::from_u16(denied.status()).unwrap_or(StatusCode::FORBIDDEN);
     let mut response = (status, denied.to_string()).into_response();
+    if denied == Denied::OffTailnet {
+        let off = HeaderValue::from_static("1");
+        response.headers_mut().insert(api::OFF_TAILNET, off);
+    }
     if status == StatusCode::UNAUTHORIZED {
         let challenge = HeaderValue::from_static("Bearer");
         response
@@ -252,20 +264,22 @@ fn denied(denied: Denied) -> Response {
 }
 
 /// Who a browser is to the server and what it may do. It answers anyone, so a page knows
-/// whether to ask for a password.
+/// how to ask for a sign-in.
 async fn hello(State(app): State<App>, parts: Parts) -> Response {
-    let from = peer(&parts);
-    let write = app.gate.admit(from, &parts.headers, Op::Write).await;
-    let read = match &write {
-        Ok(principal) => Ok(principal.clone()),
-        Err(_) => app.gate.admit(from, &parts.headers, Op::Read).await,
-    };
+    let guest = meet(&parts, &app).await;
+    let read = guest.may(Op::Read);
+    let doors = app.gate.doors();
     let hello = api::Hello {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         reads: read.is_ok(),
-        writes: write.is_ok(),
+        writes: guest.may(Op::Write).is_ok(),
         password: app.gate.takes_password(),
-        session: matches!(read, Ok(Principal::Session)),
+        doors: doors.map(|doors| api::DoorsAt {
+            site: doors.addresses.site.clone(),
+            tailnet: doors.addresses.tailnet.clone(),
+        }),
+        session: matches!(read, Ok(Principal::Session | Principal::Browser)),
+        node: doors.is_some() && guest.node().is_ok(),
         refusal: read.err().map(|denied| denied.to_string()),
     };
     ([(header::CACHE_CONTROL, "no-store")], Json(hello)).into_response()
@@ -306,12 +320,10 @@ async fn logout(
     ConnectInfo(peer): ConnectInfo<Peer>,
     headers: HeaderMap,
 ) -> Response {
-    app.gate.sign_out(&headers);
-    (
-        [(header::SET_COOKIE, cookie(peer, &headers, "", 0))],
-        "Signed out.",
-    )
-        .into_response()
+    app.gate.sign_out(&headers).await;
+    let gone = AppendHeaders([(header::SET_COOKIE, cookie(peer, &headers, "", 0))]);
+    let pass = app.gate.doors().map(|doors| doors::gone(doors));
+    (gone, pass, "Signed out.").into_response()
 }
 
 /// The session cookie, `Secure` when the request came over https, to here or to a proxy in
