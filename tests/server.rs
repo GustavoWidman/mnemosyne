@@ -1,7 +1,8 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::time::Duration;
 
 use common::{Server, new_note, note, ok, prompted};
@@ -300,6 +301,42 @@ fn the_whole_document_reads_in_one_reply_and_ends_like_the_last_part() {
         .call()
         .unwrap();
     assert_eq!(refused.status(), 400);
+}
+
+#[test]
+fn a_long_answer_is_packed_and_a_short_one_is_not() {
+    let server = Server::start(Duration::ZERO);
+    let client = server.client("work");
+    ok(client.init().unwrap());
+    // ureq unpacks what it gets and says nothing of it
+    let packed = |path: &str| {
+        let host = server.url.strip_prefix("http://").unwrap();
+        let mut stream = TcpStream::connect(host).unwrap();
+        write!(
+            stream,
+            "GET /v1/banks/work/{path} HTTP/1.1\r\nhost: {host}\r\nauthorization: Bearer {}\r\n\
+             accept-encoding: gzip\r\nconnection: close\r\n\r\n",
+            server.token
+        )
+        .unwrap();
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).unwrap();
+        let answer = String::from_utf8_lossy(&answer);
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+        answer.contains("content-encoding: gzip\r\n")
+    };
+    assert!(!packed("wake"));
+    for n in 0..32 {
+        note(
+            &client,
+            &format!("{n}: {}", "a memory of some length. ".repeat(4)),
+        );
+    }
+    assert!(packed("wake"));
+    // a memory comes with those around it, and a block as its two halves
+    assert!(packed("zoom?range=3"));
+    assert!(!packed("zoom?range=0-31"));
+    assert!(wake(&client, 1, None).contains("31: a memory of some length."));
 }
 
 #[test]

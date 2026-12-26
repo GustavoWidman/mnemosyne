@@ -22,6 +22,7 @@ use axum::routing::{any, any_service, get, post, put};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::SizeAbove;
 
 pub use listener::Certificate;
 use listener::{Listener, Peer};
@@ -35,6 +36,9 @@ use crate::service::{Caller, Failure, Service};
 const IMPORT_BYTES: usize = 512 << 20;
 
 const HEADER_BYTES: usize = 256;
+
+/// Below this an answer is one packet either way.
+const PACKED_BYTES: u64 = 1024;
 
 #[derive(Clone)]
 struct App {
@@ -52,27 +56,29 @@ impl FromRef<App> for Arc<Service> {
 pub fn router(service: Arc<Service>, gate: Arc<Gate>, web: Option<&std::path::Path>) -> Router {
     let app = App { service, gate };
     let mcp = mcp::service(Arc::clone(&app.service));
+    // TCP sends about 12 KB before it waits for the other side: packed, a whole wake fits in
+    // that, and costs no more round trips than an `ok`
+    let long = Router::new()
+        .route("/v1/banks/{bank}/wake", get(wake))
+        .route("/v1/banks/{bank}/news", get(news))
+        .route("/v1/banks/{bank}/zoom", get(zoom))
+        .route("/v1/banks/{bank}/recall", post(recall))
+        .route("/v1/banks/{bank}/rows", get(rows))
+        .layer(CompressionLayer::new().compress_when(SizeAbove::new(PACKED_BYTES)));
     let api = Router::new()
+        .merge(long)
         .route("/healthz", get(|| async { "ok" }))
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
         .route("/v1/hello", get(hello))
         .route("/v1/banks", get(banks))
         .route("/v1/banks/{bank}", put(create))
-        .route("/v1/banks/{bank}/wake", get(wake))
         .route("/v1/banks/{bank}/notes", post(note))
-        .route("/v1/banks/{bank}/news", get(news))
         .route("/v1/banks/{bank}/nap", get(next_nap))
         .route("/v1/banks/{bank}/naps", post(nap))
-        .route("/v1/banks/{bank}/zoom", get(zoom))
-        .route("/v1/banks/{bank}/recall", post(recall))
         .route("/v1/banks/{bank}/forget", post(forget))
         .route("/v1/banks/{bank}/config", get(config).post(configure))
         .route("/v1/banks/{bank}/status", get(status))
-        .route(
-            "/v1/banks/{bank}/rows",
-            get(rows).layer(CompressionLayer::new()),
-        )
         .route("/v1/banks/{bank}/live", get(live::live))
         .route(
             "/v1/banks/{bank}/import",
