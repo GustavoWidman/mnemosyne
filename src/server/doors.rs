@@ -7,13 +7,14 @@ use std::sync::Arc;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, RawQuery, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::middleware;
 use axum::response::{AppendHeaders, IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
 use axum::{Form, Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{App, Shared, denied, line, run};
+use super::{App, Shared, denied, hurry, line, run};
 use crate::api::{self, BankName};
 use crate::auth::doors::{self, Ask, Doors, Promise};
 use crate::auth::passes::{ACCESS, BROWSER, Holder, Keys, Passes};
@@ -40,7 +41,9 @@ pub fn routes() -> Router<App> {
         .route("/oauth/authorize", get(authorize))
         .route(
             "/oauth/token",
-            post(token).layer(DefaultBodyLimit::max(FORM_BYTES)),
+            post(token)
+                .layer(DefaultBodyLimit::max(FORM_BYTES))
+                .layer(middleware::from_fn(hurry)),
         )
         .route("/.well-known/oauth-authorization-server", get(issuer))
         .route(

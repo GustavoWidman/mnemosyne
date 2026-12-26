@@ -75,6 +75,9 @@ in
         LoadCredential = lib.mapAttrsToList (name: file: "${name}:${file}") credentials;
         Restart = "on-failure";
         RestartSec = "5s";
+        # a connection takes one. systemd's 1024 are gone with that many slow strangers, and then
+        # nobody else gets in either
+        LimitNOFILE = 65536;
 
         DynamicUser = true;
         StateDirectory = "mnemosyne";

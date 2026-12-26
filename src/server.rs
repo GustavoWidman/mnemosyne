@@ -9,6 +9,7 @@ mod site;
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
@@ -37,6 +38,10 @@ use crate::service::{Caller, Failure, Service};
 const IMPORT_BYTES: usize = 512 << 20;
 
 const HEADER_BYTES: usize = 256;
+
+/// How long someone the server does not know yet may take over a request with a body. Without
+/// an end, stalled ones would use up its file descriptors, and with them everyone's connections.
+const HURRY: Duration = Duration::from_secs(5);
 
 /// Below this an answer is one packet either way.
 const PACKED_BYTES: u64 = 1024;
@@ -71,7 +76,7 @@ pub fn router(service: Arc<Service>, gate: Arc<Gate>, web: Option<&std::path::Pa
         .merge(long)
         .merge(doors::routes())
         .route("/healthz", get(|| async { "ok" }))
-        .route("/auth/login", post(login))
+        .route("/auth/login", post(login).layer(middleware::from_fn(hurry)))
         .route("/auth/logout", post(logout))
         .route("/v1/hello", get(hello))
         .route("/v1/banks", get(banks))
@@ -133,6 +138,12 @@ pub async fn serve(
         served.map_err(std::io::Error::other)??;
     }
     Ok(())
+}
+
+async fn hurry(request: Request, next: Next) -> Response {
+    tokio::time::timeout(HURRY, next.run(request))
+        .await
+        .unwrap_or_else(|_| StatusCode::REQUEST_TIMEOUT.into_response())
 }
 
 type Shared = State<Arc<Service>>;
