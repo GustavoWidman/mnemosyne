@@ -119,10 +119,21 @@ impl Origins {
     }
 }
 
+/// Opens the database at `path`. One that is missing is created for this user's eyes alone, and
+/// so are the files SQLite puts next to it.
+pub(crate) fn own(path: &Path) -> rusqlite::Result<Connection> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut create = std::fs::OpenOptions::new();
+    create.append(true).create_new(true).mode(0o600);
+    // SQLite says what is wrong with a path that cannot be made
+    let _ = create.open(path);
+    Connection::open(path)
+}
+
 impl Store {
     /// Opens the database at `path`, creating it and its tables when missing.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
-        let mut db = Connection::open(path)?;
+        let mut db = own(path)?;
         db.set_prepared_statement_cache_capacity(64);
         db.pragma_update(None, "journal_mode", "wal")?;
         db.pragma_update(None, "synchronous", "full")?;
