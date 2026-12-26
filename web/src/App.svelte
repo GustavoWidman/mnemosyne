@@ -9,9 +9,8 @@
 	import { Desk } from '#lib/desk.svelte.ts';
 	import Bank from '#lib/view/Bank.svelte';
 
-	/** The bank seen last, and whether a password was what let this browser see it. */
+	/** The bank seen last. */
 	const LAST = 'bank';
-	const SIGNED = 'signed';
 	const RETRY = 3000;
 
 	const desk = new Desk();
@@ -26,7 +25,7 @@
 	async function open(name: string) {
 		if (name === (opening || desk.replica?.name)) return;
 		opening = name;
-		const replica = new Replica(name);
+		const replica = new Replica(name, () => !!hello?.reads && !hello.session);
 		await replica.open();
 		if (opening !== name) return replica.close();
 		opening = '';
@@ -50,22 +49,18 @@
 		if (hello && hello.version !== answer.version) return location.reload();
 		hello = answer;
 		lost = asking = false;
-		if (answer.session) localStorage.setItem(SIGNED, 'yes');
-		else localStorage.removeItem(SIGNED);
-		if (!answer.reads) {
-			desk.take(undefined);
-			await discard();
-			return;
-		}
+		// a browser that had to sign in can be signed out from elsewhere, and keeps nothing then
+		if (answer.session || !answer.reads) await discard();
+		if (!answer.reads) return desk.take(undefined);
 		banks = await server.banks();
 		const latest = banks.toSorted((a, b) => (b.last ?? 0) - (a.last ?? 0))[0];
 		const bank = banks.find(({ name }) => name === wanted()) ?? latest;
 		if (bank) await open(bank.name);
 	}
 	async function start() {
-		// a copy that took a password to get is only shown to who still has the session
-		const copy = !localStorage.getItem(SIGNED) && wanted();
-		if (copy) void open(copy);
+		// shows the copy, if there is one, while the server says who this is
+		const last = wanted();
+		if (last) void open(last);
 		for (;;) {
 			try {
 				return await greet();

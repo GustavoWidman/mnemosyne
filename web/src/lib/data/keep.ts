@@ -32,6 +32,6 @@ export const kept = (bank: string): Promise<Rows | undefined> =>
 	run('readonly', (store) => store.get(bank)).catch(or(undefined));
 export const keep = (rows: Rows): Promise<unknown> =>
 	run('readwrite', (store) => store.put(rows, rows.bank)).catch(or(undefined));
-/** Drops every copy, for when someone signs out. */
+/** Drops every copy, for a browser that may not hold on to one. */
 export const discard = (): Promise<unknown> =>
 	run('readwrite', (store) => store.clear()).catch(or(undefined));

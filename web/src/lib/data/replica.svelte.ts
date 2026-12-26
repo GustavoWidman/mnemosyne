@@ -29,7 +29,11 @@ export class Replica {
 	/** Told what a delivery changed, or nothing when the whole bank is another. */
 	onchange: ((change?: Change) => void) | undefined;
 
-	constructor(readonly name: string) {}
+	/** `keeps` says whether this browser may hold on to a copy of the bank. */
+	constructor(
+		readonly name: string,
+		private keeps: () => boolean
+	) {}
 
 	/** Starts, and resolves once there is a bank to show or a reason there is none. */
 	async open() {
@@ -119,6 +123,8 @@ export class Replica {
 			this.onchange?.(change);
 		} else return;
 		clearTimeout(this.saving);
-		this.saving = window.setTimeout(() => void keep(this.bank!.rows()), SETTLED);
+		this.saving = window.setTimeout(() => {
+			if (this.keeps()) void keep(this.bank!.rows());
+		}, SETTLED);
 	}
 }
