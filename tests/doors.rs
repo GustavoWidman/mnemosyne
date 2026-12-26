@@ -982,19 +982,21 @@ fn a_refresh_token_traded_twice_is_a_lost_answer_or_a_thief() {
     let first = start();
     let (_, one) = trade(&first, 0).unwrap();
     assert!(holder(&one.access, 1).is_some());
-    let (pass, two) = trade(&first, MINUTE).expect("two trades at once");
+    let (pass, two) = trade(&first, MINUTE + 1).expect("two trades at once");
     assert!(matches!(&pass.holder, Holder::App { writes: true, .. }));
-    assert!(
-        trade(&first, MINUTE + 1).is_none(),
-        "someone else has the token"
-    );
+    let late = MINUTE + 2;
+    assert!(trade(&first, late).is_none(), "someone else has the token");
     for key in [&one.access, &two.access] {
-        assert!(
-            holder(key, MINUTE + 1).is_none(),
-            "so nobody keeps the pass"
-        );
+        assert!(holder(key, late).is_none(), "so nobody keeps the pass");
     }
-    assert!(trade(&one.refresh, MINUTE + 1).is_none());
+    assert!(trade(&one.refresh, late).is_none());
+
+    // two at once, long after an answer to the same token got lost
+    let first = start();
+    trade(&first, 0).unwrap();
+    let (_, one) = trade(&first, DAY).unwrap();
+    assert!(holder(&one.access, DAY).is_some());
+    assert!(trade(&first, DAY + 1).is_some());
 
     // the access token that was used is long gone when the thief comes
     let first = start();
@@ -1011,6 +1013,14 @@ fn a_refresh_token_traded_twice_is_a_lost_answer_or_a_thief() {
     let (_, app) = trade(&app.refresh, 2 * DAY).unwrap();
     assert!(trade(&thief.refresh, 3 * DAY).is_none());
     assert!(holder(&app.access, 2 * DAY).is_none());
+
+    // and one who waits until the token the app traded is past its days
+    let first = start();
+    let (_, app) = trade(&first, 0).unwrap();
+    let (_, thief) = trade(&first, MINUTE).unwrap();
+    let (_, app) = trade(&app.refresh, DAY).unwrap();
+    assert!(trade(&thief.refresh, 90 * DAY + 1).is_none());
+    assert!(trade(&app.refresh, 90 * DAY + 1).is_none());
 
     assert!(trade("nope", 0).is_none());
     let first = start();
