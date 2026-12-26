@@ -49,7 +49,7 @@ test('someone on the tailnet lets an app in, and shows it out', async ({ page, t
 
 	await page.goto(request(tailnet.site));
 	await page.getByRole('link', { name: 'go on' }).click();
-	await page.getByRole('button', { name: 'it may read' }).click();
+	await page.getByRole('button', { name: 'to read', exact: true }).click();
 	await expect(page.getByText('connected')).toBeVisible();
 	const { searchParams: answer } = answers.at(-1)!;
 	expect(answer.get('state')).toBe('some-state');
