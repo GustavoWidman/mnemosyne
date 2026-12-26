@@ -102,7 +102,10 @@
 {:else if lost}
 	<p>can’t reach the server</p>
 {:else if hello && (desk.bank || !banks.length)}
-	<p>nothing here yet<br /><code>mnem note "the first thing to remember"</code></p>
+	<p>
+		nothing here yet<br />
+		<code>{desk.bank ? 'mnem note "the first thing to remember"' : 'mnem init'}</code>
+	</p>
 {/if}
 
 <style>

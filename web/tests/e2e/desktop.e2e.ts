@@ -174,7 +174,13 @@ test('several memories are one choice apart', async ({ page, own }) => {
 test('a memory with nothing in it says so', async ({ page, own }) => {
 	await own.fill('empty');
 	await page.goto(`${own.url}/empty`);
-	await expect(page.getByText('nothing here yet')).toBeVisible();
+	await expect(page.getByText('nothing here yet')).toContainText('mnem note');
 	await own.note('empty', 'Not empty any more.');
 	await expect(reader(page)).toContainText('Not empty any more.');
+});
+
+test('a server without a memory says how to make one', async ({ page, server }) => {
+	await page.route('**/v1/banks', (route) => route.fulfill({ json: [] }));
+	await page.goto(server.url);
+	await expect(page.getByText('nothing here yet')).toContainText('mnem init');
 });
