@@ -12,7 +12,6 @@ let
       inherit root;
       fileset = lib.fileset.unions [
         sources
-        ../src/server/web
         ../tests/golden
         ../tests/optmem
       ];
