@@ -69,7 +69,7 @@
 	/** The keyboard of a phone covers the page without making it smaller. */
 	let covered = $state<{ height: number; top: number }>();
 	const fit = () => {
-		const { height, offsetTop: top } = visualViewport!;
+		const { height, pageTop: top } = visualViewport!;
 		covered = desk.typing ? { height, top } : undefined;
 	};
 	$effect(() => {
@@ -178,9 +178,10 @@
 
 <style>
 	main {
-		position: fixed;
+		/* Safari keeps an old colour behind its bars for what is fixed */
+		position: absolute;
 		inset: 0 0 auto;
-		height: 100%;
+		height: 100dvh;
 		display: flex;
 		flex-direction: column;
 	}
