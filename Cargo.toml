@@ -1,6 +1,6 @@
 [package]
 name = "mnemosyne"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2024"
 description = "One memory for every agent on every machine"
 license = "MIT"
