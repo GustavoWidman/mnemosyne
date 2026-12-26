@@ -62,10 +62,10 @@ fn hashed_files_are_kept_for_a_year_and_the_page_is_checked_by_its_content() {
     assert_eq!(header(&page, "cache-control"), Some("no-cache"));
     assert_eq!(header(&page, "etag"), Some("\"page\""));
     assert_eq!(header(&page, "last-modified"), None);
-    assert_eq!(
-        header(&page, "content-security-policy"),
-        Some("frame-ancestors 'none'")
-    );
+    let policy = header(&page, "content-security-policy").unwrap();
+    for rule in ["script-src 'self';", "frame-ancestors 'none'"] {
+        assert!(policy.contains(rule), "{policy}");
+    }
     let text = page.body_mut().read_to_string().unwrap();
     assert_eq!(text, "<title>mnemosyne</title>");
 
