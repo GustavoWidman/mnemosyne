@@ -55,13 +55,16 @@ async function save(name: string, screens: Buffer[], width: number, radius: numb
 	await page.close();
 }
 
-/** The mark, the name and what it is, over the dashboard, as the png GitHub takes. */
+/** The mark, the name and what it is, over the summaries from edge to edge, as the png GitHub takes. */
 async function card() {
+	const width = 1280;
+	// where the log begins in the window, right of the sizes and below the dates
+	const [left, top] = [44, 76];
 	const wide = await browser.newPage({
 		...place,
 		colorScheme: 'dark',
-		viewport: { width: 1704, height: 900 },
-		deviceScaleFactor: 2
+		viewport: { width, height: 620 },
+		deviceScaleFactor: 3
 	});
 	await wide.goto(url);
 	await settled(wide);
@@ -77,18 +80,20 @@ async function card() {
 	const mark = icon
 		.replace('viewBox="0 0 512 512"', 'viewBox="87 87 338 338"')
 		.replace(/<rect width="512"[^>]*>/, '');
-	const page = await browser.newPage({ viewport: { width: 1280, height: 640 } });
+	const scale = width / (width - left);
+	const page = await browser.newPage({ viewport: { width, height: 640 } });
 	await page.setContent(`<style>
 		@font-face { font-family: sans; font-weight: 400 700; src: url(data:font/woff2;base64,${font}) }
-		body { margin: 0; height: 640px; overflow: hidden; background: #0e0f0c; color: #f0f1ea; font: 34px sans }
-		header { display: flex; align-items: center; gap: 28px; padding: 64px 72px 0 }
-		svg { width: 80px } b { font-size: 76px; line-height: 84px; letter-spacing: -.03em }
-		p { margin: 28px 72px 34px; line-height: 44px; color: #a3a499 }
-		img { margin-left: 72px; width: 1136px; box-sizing: border-box; border: 1px solid #fff3; border-radius: 14px }
+		body { margin: 0; height: 640px; overflow: hidden; background: #0e0f0c; color: #f0f1ea; font: 38px sans }
+		header { display: flex; align-items: center; gap: 30px; padding: 44px 56px 0 }
+		svg { width: 84px } b { font-size: 92px; line-height: 92px; letter-spacing: -.035em }
+		p { margin: 18px 56px 0; line-height: 46px; color: #a9aa9f }
+		div { position: absolute; inset: 222px 0 0; overflow: hidden }
+		img { position: absolute; left: ${-left * scale}px; top: ${-top * scale}px; width: ${width * scale}px }
 		</style>
 		<header>${mark}<b>mnemosyne</b></header>
 		<p>one memory for every agent on every machine.</p>
-		<img src="data:image/png;base64,${shot}">`);
+		<div><img src="data:image/png;base64,${shot}"></div>`);
 	await page.evaluate(async () => {
 		await Promise.all([...document.images].map((image) => image.decode()));
 		await document.fonts.ready;
