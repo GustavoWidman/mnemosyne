@@ -8,7 +8,7 @@ use mnemosyne::api::{BankName, Note, Search, WakeQuery};
 use mnemosyne::client::{Answer, Client, Unreachable};
 use mnemosyne::core::{self, Entry, MAX_ENTRY_BYTES, Voice, plural};
 use mnemosyne::identity::Identity;
-use mnemosyne::local::Local;
+use mnemosyne::local::{Local, Switch};
 use mnemosyne::optmem;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -84,6 +84,10 @@ enum Command {
     Config { settings: Vec<String> },
     /// Show the server, the memory, who this is to them and who else is at work.
     Status,
+    /// Turn the memory off in this chat, until `on`.
+    Off,
+    /// Turn it back on in this chat.
+    On,
     /// Print how an agent uses the memory, for its CLAUDE.md or AGENTS.md.
     Instructions,
     /// Load a memory into this one, which must be empty: a file `export` wrote, or an OptMem
@@ -157,6 +161,11 @@ fn run(command: Command) -> Result<Answer, String> {
         let voice = Voice::Cli { program: program() };
         return Ok(said(core::instructions(&voice)));
     }
+    let identity = Identity::find(variable, std::env::current_dir().ok().as_deref());
+    let state = base("XDG_STATE_HOME", ".local/state");
+    if let Some(answer) = switch(&command, state.as_deref(), &identity.session)? {
+        return Ok(answer);
+    }
     let file = file()?;
     let setting = |name: &str, from_file: Option<String>, default: &str| {
         variable(name)
@@ -168,13 +177,56 @@ fn run(command: Command) -> Result<Answer, String> {
         .parse()
         .map_err(|error| format!("MNEMOSYNE_BANK: {error}"))?;
     let token = token(file.token_file)?;
-    let identity = Identity::find(variable, std::env::current_dir().ok().as_deref());
     let mnem = Mnem {
         client: Client::new(&url, &bank, &program(), token.as_deref(), &identity),
-        local: base("XDG_STATE_HOME", ".local/state").map(|state| Local::new(state, &url, &bank)),
+        local: state.map(|state| Local::new(state, &url, &bank)),
         url,
     };
     mnem.run(command)
+}
+
+/// Answers `off` and `on`, and refuses every other command while the chat has the memory off.
+/// `None` lets the command run. This has to come before the client speaks to a server.
+fn switch(
+    command: &Command,
+    state: Option<&Path>,
+    session: &str,
+) -> Result<Option<Answer>, String> {
+    let turns = matches!(command, Command::Off | Command::On);
+    let chat = match state {
+        _ if session.is_empty() => Err("This chat has no id to keep that under. Set \
+             MNEMOSYNE_SESSION to a name for the chat, and keep it set for every command."),
+        None => Err("There is nowhere to keep that. Set HOME or XDG_STATE_HOME."),
+        Some(state) => Ok(Switch::new(state, session)),
+    };
+    let chat = match chat {
+        Ok(chat) => chat,
+        Err(why) if turns => return Err(why.to_owned()),
+        Err(_) => return Ok(None),
+    };
+    let program = program();
+    let failed = |error| format!("The memory could not be turned on or off: {error}.");
+    match command {
+        Command::Off => {
+            chat.off().map_err(failed)?;
+            Ok(Some(said(format!(
+                "Memory is off in this chat, and stays off when your context is summarized. Do \
+                 not use what you have read of it, and run no other {program} command."
+            ))))
+        }
+        Command::On => {
+            chat.on().map_err(failed)?;
+            Ok(Some(said(format!(
+                "Memory is on in this chat. Read it: {program} wake"
+            ))))
+        }
+        _ if chat.is_off() => Err(format!(
+            "Memory is off in this chat, because the user turned it off. Nothing was read or \
+             saved. Carry on without it, and run {program} on only if the user asks for the \
+             memory back."
+        )),
+        _ => Ok(None),
+    }
 }
 
 struct Mnem {
@@ -235,7 +287,9 @@ impl Mnem {
             Command::Export { to, optmem } => {
                 return self.export(to.as_deref(), optmem.as_deref());
             }
-            Command::Instructions => unreachable!("instructions need no server"),
+            Command::Off | Command::On | Command::Instructions => {
+                unreachable!("answered with no server")
+            }
         };
         answer.map_err(|error| self.away(&error))
     }
