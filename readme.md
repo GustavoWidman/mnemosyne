@@ -219,7 +219,7 @@ in `web/` gives you the dashboard, and `mnemosyned --database memory.sqlite
 
 then create the memory with `mnem init`, and put what `mnem instructions`
 prints in whatever your agents read at startup, a `CLAUDE.md` or an
-`AGENTS.md`. it is six bullet points. past those, any reply that wants
+`AGENTS.md`. it is seven bullet points. past those, any reply that wants
 something done names the command for it.
 
 ### on a public address
@@ -270,6 +270,27 @@ claude code keeps 10,000 characters of a hook's output, so `--fit` prints a
 coarser memory that takes about that many bytes. it never carries a
 compression. `mnem wake --all` prints the full document in one piece for a
 harness without a limit.
+
+### a chat without memory
+
+tell the agent you want no memory in this chat and it runs `mnem off`. from
+then on `mnem` refuses every command in that chat but `on`, `off` and
+`instructions`, before it asks the server anything. an agent can forget what
+you told it when its context is compacted, and its standing instructions then
+send it back to `mnem wake`. that wake is refused too, and so is the hook's.
+`mnem on` brings the memory back.
+
+the switch is an empty file named after the chat's id, in
+`~/.local/state/mnemosyne/off/`. it covers every server and bank, but only on
+that machine. `mnem` finds the id in the variables claude code, codex and t3
+code set. anywhere else, set `MNEMOSYNE_SESSION` to a name for the chat, or
+`off` is refused.
+
+it can't take back what the chat has already read. with the `SessionStart` hook
+above, that includes the memory it woke with, before you got to say a word.
+mcp has no such switch, because the server keeps no session and can't tell one
+chat from another. there the instructions only ask the agent to leave the tools
+alone.
 
 ### mcp
 
@@ -335,6 +356,10 @@ mnem nap 0-1 "shop: prices are integers in cents; postgres 18 needs the new coll
 
 # drop a bad summary and every one built on it. nap hands them out again
 mnem forget 0-1
+
+# turn the memory off in this chat, compactions included, and back on
+mnem off
+mnem on
 
 # who am i, who else is here, and is the server up
 mnem status
@@ -505,7 +530,7 @@ a few things mnemosyne leaves to you:
 │   ├── mcp.rs            # the mcp tools
 │   ├── client.rs         # the http client mnem uses
 │   ├── identity.rs       # which agent runs mnem, and in which repository
-│   ├── local.rs          # what mnem keeps for when the server is away
+│   ├── local.rs          # what mnem keeps for when the server is away, and which chats are off
 │   ├── optmem.rs         # OptMem's directory layout, read and written
 │   └── bin/              # mnem and mnemosyned
 ├── tests/                # the server over http, and fixtures OptMem itself made
