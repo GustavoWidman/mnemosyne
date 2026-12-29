@@ -133,6 +133,21 @@ fn an_entry_is_not_empty() {
 }
 
 #[test]
+fn an_entry_holds_a_letter_or_a_digit() {
+    for text in ["-", " -- ", "...", "\u{2026}"] {
+        let wordless = EntryError::Wordless(text.trim().to_owned());
+        assert_eq!(Entry::new(text, 280), Err(wordless), "{text:?}");
+    }
+    for text in ["#2", "ok", "é", "日本"] {
+        assert!(Entry::new(text, 280).is_ok(), "{text:?}");
+    }
+    assert_eq!(
+        Entry::stored("-").map(|entry| entry.to_string()),
+        Ok("-".to_owned())
+    );
+}
+
+#[test]
 fn an_entry_limit_counts_utf8_bytes() {
     let knobs = Knobs::default();
     let two_byte = "é".repeat(140);
@@ -146,14 +161,14 @@ fn an_entry_limit_counts_utf8_bytes() {
         })
     );
     assert_eq!(
-        knobs.entry(&"€".repeat(94)),
+        knobs.entry(&"日".repeat(94)),
         Err(EntryError::TooLong {
             bytes: 282,
             limit: 280,
-            fits: "€".repeat(93)
+            fits: "日".repeat(93)
         })
     );
-    assert!(knobs.entry(&"€".repeat(93)).is_ok());
+    assert!(knobs.entry(&"日".repeat(93)).is_ok());
 }
 
 #[test]
