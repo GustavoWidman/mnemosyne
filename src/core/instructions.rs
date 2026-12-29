@@ -12,12 +12,23 @@ pub fn instructions(voice: &Voice) -> String {
         ),
         Voice::Mcp => String::new(),
     };
+    let without = match voice {
+        Voice::Cli { program } => {
+            format!(
+                "your first action is {program} off, even if nothing else needs a tool: what the \
+                 user said can get lost when your context is summarized, and only {program} off \
+                 outlasts it. Run no other {program} command"
+            )
+        }
+        Voice::Mcp => "call none of these tools".to_owned(),
+    };
     format!(
         "You have a long-term memory that every agent on every machine shares, many of them at \
          the same time. It outlives this session.\n\
          \n\
          - Start every session with {wake}, before anything else, and again when your context \
          was summarized. Read every part it names until the line \"End of memory.\"\n\
+         - When the user wants no memory in this chat, {without}.\n\
          - Save each durable fact, decision and lesson as it comes up, as one line of at most \
          {MAX_ENTRY_BYTES} bytes: {note}. Do not save transient status, or what the memory \
          already holds.{quoting}\n\
