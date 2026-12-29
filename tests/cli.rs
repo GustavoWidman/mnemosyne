@@ -200,6 +200,36 @@ fn a_note_takes_several_lines_from_its_arguments_or_from_stdin() {
 }
 
 #[test]
+fn a_nap_takes_its_summary_from_stdin_on_a_dash() {
+    let server = Server::start(Duration::ZERO);
+    let machine = Machine::new(&server);
+    machine.say(&["init"]);
+    machine.say(&["note", "the cache is on lab", "the mail is on oracle-2"]);
+
+    let mut child = machine
+        .command(&["nap", "0-1", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let text = "lab's cache, `mail` on oracle-2 for $HOME\n";
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+    let saved = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    assert!(saved.contains("#0-1"), "{saved}");
+    let rows = server.client("bank").export().unwrap().unwrap();
+    let summary = rows.summaries.iter().find(|row| (row.0, row.1) == (0, 2));
+    assert_eq!(
+        summary.and_then(|row| row.4.as_deref()),
+        Some("lab's cache, `mail` on oracle-2 for $HOME")
+    );
+}
+
+#[test]
 fn recall_takes_words_and_the_flags_grep_would_want() {
     let server = Server::start(Duration::ZERO);
     let machine = Machine::new(&server);

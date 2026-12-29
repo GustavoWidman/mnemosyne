@@ -75,6 +75,8 @@ enum Command {
     Nap {
         #[arg(requires = "text")]
         block: Option<String>,
+        /// One line. `-` reads it from stdin instead, where the shell leaves quotes, `$` and
+        /// backticks alone.
         #[arg(allow_hyphen_values = true)]
         text: Option<String>,
     },
@@ -263,7 +265,13 @@ impl Mnem {
             Command::Nap {
                 block: Some(block),
                 text,
-            } => client.nap(&block, &text.unwrap_or_default()),
+            } => {
+                let text = match text {
+                    Some(dash) if dash == "-" => stdin()?,
+                    text => text.unwrap_or_default(),
+                };
+                client.nap(&block, &text)
+            }
             Command::Recall(recall) => client.recall(&Search {
                 terms: recall.words,
                 since: recall.since,
@@ -337,10 +345,7 @@ impl Mnem {
     ) -> Result<Answer, String> {
         let texts = match lines.as_slice() {
             [dash] if dash == "-" => {
-                let mut input = String::new();
-                std::io::stdin()
-                    .read_to_string(&mut input)
-                    .map_err(|error| format!("cannot read stdin: {error}"))?;
+                let input = stdin()?;
                 let lines = input.lines().filter(|line| !line.trim().is_empty());
                 lines.map(str::to_owned).collect()
             }
@@ -439,6 +444,15 @@ fn said(body: String) -> Answer {
         status: 200,
         body,
     }
+}
+
+/// Everything stdin holds, for a text given as `-`.
+fn stdin() -> Result<String, String> {
+    let mut input = String::new();
+    std::io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|error| format!("cannot read stdin: {error}"))?;
+    Ok(input)
 }
 
 fn program() -> String {
