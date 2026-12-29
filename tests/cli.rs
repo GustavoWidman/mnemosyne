@@ -64,6 +64,23 @@ impl Machine {
         }
     }
 
+    /// Runs `mnem` in the chat `session`.
+    fn chat(&self, session: &str, args: &[&str]) -> Output {
+        let mut command = self.command(args);
+        command.env("MNEMOSYNE_SESSION", session);
+        self.finish(command)
+    }
+
+    /// Makes what was kept for the server at `NOWHERE` wait for `server`, as if that had been
+    /// the one away.
+    fn comes_back(&self, server: &Server) {
+        let from = self.home.path().join(".local/state/mnemosyne/127.0.0.1_9");
+        let address = server.url.strip_prefix("http://").unwrap();
+        let to = from.with_file_name(address.replace(':', "_"));
+        let _ = std::fs::remove_dir_all(&to);
+        std::fs::rename(&from, &to).unwrap();
+    }
+
     fn say(&self, args: &[&str]) -> String {
         let done = self.run(args);
         assert!(done.ok, "mnem {args:?}: {}", done.err);
@@ -102,6 +119,14 @@ impl Json for PathBuf {
         self.extension().is_some_and(|kind| kind == "json")
     }
 }
+
+/// Whether nobody but the user may read `path`.
+fn private(path: &PathBuf) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o077 == 0
+}
+
+const REFUSED: &str = "mnem: Memory is off in this chat, because the user turned it off.";
 
 #[test]
 fn instructions_print_in_the_cli_voice_with_no_server() {
@@ -220,19 +245,7 @@ fn a_note_waits_on_the_machine_until_the_server_is_back() {
         other.err
     );
 
-    // the notes belong to the address they were meant for; the server comes back there
-    let from = machine
-        .home
-        .path()
-        .join(".local/state/mnemosyne/127.0.0.1_9");
-    let address = server
-        .url
-        .strip_prefix("http://")
-        .unwrap()
-        .replace(':', "_");
-    let to = from.with_file_name(address);
-    let _ = std::fs::remove_dir_all(&to);
-    std::fs::rename(&from, &to).unwrap();
+    machine.comes_back(&server);
     let back = machine.run(&["recall", "first"]);
     assert!(back.out.contains("#0 "), "{}", back.out);
     assert!(back.err.contains("Delivered 2 notes"), "{}", back.err);
@@ -255,10 +268,6 @@ fn wake_reads_the_last_document_while_the_server_is_away() {
     assert!(kept.contains("less than an hour ago"), "{kept}");
     assert!(kept.ends_with(&live), "{kept}");
 
-    let private = |path: &PathBuf| {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path).unwrap().permissions().mode() & 0o077 == 0
-    };
     let files = machine.kept();
     assert!(!files.is_empty() && files.iter().all(private), "{files:?}");
     machine.url = NOWHERE.to_owned();
@@ -281,4 +290,97 @@ fn status_says_how_fast_the_server_answers() {
         first.starts_with(&server.url) && first.ends_with(" ms."),
         "{text}"
     );
+}
+
+#[test]
+fn a_chat_with_the_memory_off_reads_and_saves_nothing_until_it_is_on() {
+    let server = Server::start(Duration::ZERO);
+    let mut machine = Machine::new(&server);
+    machine.say(&["init"]);
+    machine.say(&["note", "from before"]);
+    assert!(machine.chat("quiet", &["off"]).ok);
+
+    let refused = |machine: &Machine, args: &[&str]| {
+        let done = machine.chat("quiet", args);
+        assert!(!done.ok && done.out.is_empty(), "{args:?}: {}", done.out);
+        assert!(done.err.starts_with(REFUSED), "{args:?}: {}", done.err);
+        assert!(done.err.contains(&format!("{MNEM} on")), "{}", done.err);
+    };
+    for args in [
+        &["wake"][..],
+        &["note", "a secret"],
+        &["news"],
+        &["recall", "before"],
+        &["zoom", "0"],
+        &["nap"],
+        &["status"],
+    ] {
+        refused(&machine, args);
+    }
+    let rows = server.client("bank").export().unwrap().unwrap();
+    assert_eq!(rows.memories.len(), 1);
+    let other = machine.chat("other", &["wake"]);
+    assert!(other.out.contains("from before"), "{}", other.err);
+
+    machine.url = NOWHERE.to_owned();
+    refused(&machine, &["wake"]);
+    refused(&machine, &["note", "a secret"]);
+    assert_eq!(machine.undelivered(), 0);
+    assert!(machine.chat("quiet", &["instructions"]).ok);
+    assert!(machine.chat("quiet", &["on"]).ok);
+
+    machine.url = server.url.clone();
+    let back = machine.chat("quiet", &["wake"]);
+    assert!(back.out.contains("from before"), "{}", back.err);
+}
+
+#[test]
+fn a_chat_with_the_memory_off_leaves_kept_notes_to_the_others() {
+    let server = Server::start(Duration::ZERO);
+    let mut machine = Machine::new(&server);
+    machine.say(&["init"]);
+    machine.url = NOWHERE.to_owned();
+    machine.say(&["note", "kept"]);
+    machine.url = server.url.clone();
+    machine.comes_back(&server);
+
+    assert!(machine.chat("quiet", &["off"]).ok);
+    assert!(!machine.chat("quiet", &["news"]).ok);
+    assert_eq!(machine.undelivered(), 1);
+    let other = machine.chat("other", &["wake"]);
+    assert!(other.err.contains("Delivered 1 note"), "{}", other.err);
+    assert!(other.out.contains("kept"), "{}", other.out);
+    assert_eq!(machine.undelivered(), 0);
+}
+
+#[test]
+fn the_switch_is_one_private_file_for_each_chat_that_has_an_id() {
+    let machine = Machine {
+        home: tempfile::tempdir().unwrap(),
+        url: NOWHERE.to_owned(),
+        token: String::new(),
+    };
+    for turn in ["off", "on"] {
+        let nobody = machine.run(&[turn]);
+        assert!(!nobody.ok, "{}", nobody.out);
+        assert!(nobody.err.contains("MNEMOSYNE_SESSION"), "{}", nobody.err);
+    }
+
+    let session = "../../up/and.away";
+    for _ in 0..2 {
+        let off = machine.chat(session, &["off"]);
+        assert!(off.ok, "{}", off.err);
+        let files = machine.kept();
+        let folder = machine.home.path().join(".local/state/mnemosyne/off");
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert_eq!(files[0].parent(), Some(folder.as_path()));
+        assert!(private(&files[0]) && private(&folder));
+    }
+    assert!(machine.chat(session, &["wake"]).err.starts_with(REFUSED));
+    for _ in 0..2 {
+        let on = machine.chat(session, &["on"]);
+        assert!(on.ok, "{}", on.err);
+        assert!(on.out.ends_with(&format!(": {MNEM} wake\n")), "{}", on.out);
+    }
+    assert!(machine.kept().is_empty());
 }
