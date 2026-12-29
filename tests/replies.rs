@@ -621,6 +621,7 @@ fn the_instructions_name_each_command_in_the_voice_they_are_read_in() {
     let cli = mnemosyne::core::instructions(&cli());
     for command in [
         "mnem wake",
+        "mnem off",
         "mnem note \"<one line>\"",
         "mnem note - <<'EOF'",
         "mnem news",
